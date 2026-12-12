@@ -15,6 +15,7 @@ cargo-fuzz = true
 libfuzzer-sys = "0.4"
 
 [dependencies.symphonia]
+package = "wavegraph-symphonia"
 path = ".."
 default-features = false
 features = ["all", "std"]

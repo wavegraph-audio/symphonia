@@ -1,3 +1,5 @@
+The [WaveGraph fork of Symphonia](https://github.com/wavegraph-audio/symphonia) is packaged as `wavegraph-symphonia`. Its Rust import path is `symphonia`.
+
 <div align="center">
 <h1>Symphonia</h1>
 
