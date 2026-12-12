@@ -16,7 +16,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     strategy:
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest]
       fail-fast: false
 
     steps:
@@ -25,13 +25,16 @@ jobs:
       - name: Setup Toolchain
         run: rustup install stable && rustup default stable
 
-      - name: Check default features
+      - &check-default
+        name: Check default features
         run: cargo check --all
 
-      - name: Check all features
+      - &check-all
+        name: Check all features
         run: cargo check --all --all-features --exclude symphonia-play
 
-      - name: Check fuzzers
+      - &check-fuzzers
+        name: Check fuzzers
         run: cargo check --manifest-path symphonia/fuzz/Cargo.toml --verbose
 
   no-std:
@@ -86,19 +89,22 @@ jobs:
     runs-on: ${{ matrix.os }}
     strategy:
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest]
       fail-fast: false
 
     steps:
       - uses: actions/checkout@v4
 
-      - name: Setup Toolchain
+      - &setup-clippy
+        name: Setup Toolchain
         run: rustup install stable && rustup default stable && rustup component add clippy
 
-      - name: Check default features
+      - &clippy-default
+        name: Clippy default features
         run: cargo clippy --all -- -D warnings
 
-      - name: Check all features
+      - &clippy-all
+        name: Clippy all features
         run: cargo clippy --all --all-features --exclude symphonia-play -- -D warnings
 
   test:
@@ -107,6 +113,7 @@ jobs:
     env:
       CARGO: cargo
       CROSS_VERSION: v0.2.5
+      TARGET: ${{ matrix.config.target }}
 
     runs-on: ${{ matrix.config.os }}
     strategy:
@@ -117,7 +124,6 @@ jobs:
               target: x86_64-unknown-linux-gnu,
               use-cross: false,
             }
-          - { os: macos-latest, target: aarch64-apple-darwin, use-cross: false }
           - {
               os: windows-latest,
               target: x86_64-pc-windows-msvc,
@@ -139,13 +145,33 @@ jobs:
         if: matrix.config.use-cross
         run: |
           cargo install cross --locked
-          echo "CARGO=cross" >> $GITHUB_ENV
+          echo "CARGO=cross" >> "$GITHUB_ENV"
 
-      - name: Test default features
-        run: ${{ env.CARGO }} test --target ${{ matrix.config.target }} --all --exclude symphonia-play
+      - &test-default
+        name: Test default features
+        run: ${{ env.CARGO }} test --target ${{ env.TARGET }} --all --exclude symphonia-play
 
-      - name: Test all features
-        run: ${{ env.CARGO }} test --target ${{ matrix.config.target }} --all --all-features --exclude symphonia-play
+      - &test-all
+        name: Test all features
+        run: ${{ env.CARGO }} test --target ${{ env.TARGET }} --all --all-features --exclude symphonia-play
+
+  # Share a single hosted runner across all native macOS checks.
+  macos:
+    name: macOS
+    runs-on: macos-latest
+    env:
+      CARGO: cargo
+      TARGET: aarch64-apple-darwin
+    steps:
+      - uses: actions/checkout@v4
+      - *setup-clippy
+      - *check-default
+      - *check-all
+      - *check-fuzzers
+      - *clippy-default
+      - *clippy-all
+      - *test-default
+      - *test-all
 
   fmt:
     name: Rustfmt
