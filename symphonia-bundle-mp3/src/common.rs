@@ -5,7 +5,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-use symphonia_core::audio::{AudioBuffer, AudioSpec, Channels, Position, layouts};
+use symphonia_core::audio::{AudioSpec, Channels, Position, layouts};
 use symphonia_core::codecs::audio::AudioCodecId;
 use symphonia_core::codecs::audio::well_known::{CODEC_ID_MP1, CODEC_ID_MP2, CODEC_ID_MP3};
 use symphonia_core::errors::Result;
@@ -213,10 +213,11 @@ impl FrameHeader {
 }
 
 pub trait Layer {
+    /// Decode into one plane per channel, each containing exactly `header.num_frames()` samples.
     fn decode(
         &mut self,
         reader: &mut BufReader<'_>,
         header: &FrameHeader,
-        out: &mut AudioBuffer<f32>,
+        out: &mut [&mut [f32]],
     ) -> Result<()>;
 }

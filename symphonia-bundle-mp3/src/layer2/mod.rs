@@ -5,8 +5,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-use symphonia_core::audio::{AudioBuffer, AudioMut};
-use symphonia_core::errors::{Result, decode_error};
+use symphonia_core::errors::Result;
 use symphonia_core::io::{BitReaderLtr, BufReader, ReadBitsLtr, ReadBytes};
 use symphonia_core::util::bits::sign_extend_leq32_to_i32;
 
@@ -232,7 +231,7 @@ impl Layer for Layer2 {
         &mut self,
         reader: &mut BufReader<'_>,
         header: &FrameHeader,
-        out: &mut AudioBuffer<f32>,
+        out: &mut [&mut [f32]],
     ) -> Result<()> {
         // Ignore the CRC.
         let _crc = if header.has_crc { Some(reader.read_be_u16()?) } else { None };
@@ -370,17 +369,9 @@ impl Layer for Layer2 {
             }
         }
 
-        // Each packet will yield 1152 audio frames. After reserving frames, all steps must be
-        // infalliable.
-        out.render_uninit(Some(1152));
-
-        for (ch, samples) in samples.iter().enumerate().take(num_channels) {
+        for (ch, plane) in out.iter_mut().enumerate() {
             // Perform polyphase synthesis and generate PCM samples.
-            let plane = match out.plane_mut(ch) {
-                Some(p) => p,
-                None => return decode_error("mp2: missing audio plane"),
-            };
-            synthesis::synthesis(&mut self.synthesis[ch], 36, samples, plane);
+            synthesis::synthesis(&mut self.synthesis[ch], 36, &samples[ch], plane);
         }
 
         Ok(())

@@ -5,13 +5,17 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-use symphonia_core::audio::{AsGenericAudioBufferRef, Audio, AudioBuffer, GenericAudioBufferRef};
+use core::ops::Range;
+
+use symphonia_core::audio::{
+    AsGenericAudioBufferRef, AudioBuffer, AudioSpec, GenericAudioBufferRef, PlanarAudioOutput,
+};
 use symphonia_core::codecs::CodecInfo;
 use symphonia_core::codecs::audio::{
     AudioCodecId, AudioCodecParameters, AudioDecoder, AudioDecoderOptions, FinalizeResult,
 };
 use symphonia_core::codecs::registry::{RegisterableAudioDecoder, SupportedAudioCodec};
-use symphonia_core::errors::{Result, decode_error, unsupported_error};
+use symphonia_core::errors::{Error, Result, decode_error, unsupported_error};
 use symphonia_core::io::FiniteStream;
 use symphonia_core::packet::PacketRef;
 use symphonia_core::support_audio_codec;
@@ -57,18 +61,39 @@ impl State {
     }
 }
 
-/// MPEG1 and MPEG2 audio layer 1, 2, and 3 decoder.
-pub struct MpaDecoder {
+/// Decodes MPEG audio packets directly into caller-provided planar PCM storage.
+///
+/// One packet contains one complete MPEG audio frame. Keep the decoder across packets to
+/// preserve synthesis history and the Layer III bit reservoir. Output storage can change
+/// between calls. The decoder still uses `alloc` for internal state and lookup tables.
+///
+/// ```
+/// use symphonia_bundle_mp3::MpaFrameDecoder;
+/// use symphonia_core::codecs::audio::well_known::CODEC_ID_MP3;
+/// use symphonia_core::errors::Result;
+/// use symphonia_core::packet::PacketRef;
+///
+/// # fn play_stereo(left: &[f32], right: &[f32]) {}
+/// fn play_stereo_stream(packets: &[PacketRef<'_>], pcm: &mut [[f32; 1152]; 2]) -> Result<()> {
+///     let mut decoder = MpaFrameDecoder::try_new(CODEC_ID_MP3, &Default::default())?;
+///     for packet in packets {
+///         let valid = decoder.decode_into(packet, pcm)?;
+///         play_stereo(&pcm[0][valid.clone()], &pcm[1][valid]);
+///     }
+///     Ok(())
+/// }
+/// ```
+pub struct MpaFrameDecoder {
+    codec: AudioCodecId,
     opts: AudioDecoderOptions,
-    params: AudioCodecParameters,
     state: State,
-    buf: AudioBuffer<f32>,
+    spec: Option<AudioSpec>,
 }
 
-impl MpaDecoder {
-    pub fn try_new(params: &AudioCodecParameters, opts: &AudioDecoderOptions) -> Result<Self> {
-        // This decoder only supports MP1, MP2, and MP3.
-        match params.codec {
+impl MpaFrameDecoder {
+    /// Create a frame decoder for an enabled MPEG audio layer.
+    pub fn try_new(codec: AudioCodecId, opts: &AudioDecoderOptions) -> Result<Self> {
+        match codec {
             #[cfg(feature = "mp1")]
             CODEC_ID_MP1 => (),
             #[cfg(feature = "mp2")]
@@ -78,62 +103,88 @@ impl MpaDecoder {
             _ => return unsupported_error("mpa: invalid codec"),
         }
 
-        // Create decoder state.
-        let state = State::new(params.codec);
-
-        Ok(MpaDecoder { opts: *opts, params: params.clone(), state, buf: Default::default() })
+        Ok(Self { codec, opts: *opts, state: State::new(codec), spec: None })
     }
 
-    fn decode_inner(&mut self, packet: &PacketRef<'_>) -> Result<()> {
+    /// Get the signal specification established by the first successfully decoded packet.
+    pub fn spec(&self) -> Option<&AudioSpec> {
+        self.spec.as_ref()
+    }
+
+    /// Reset the synthesis history and bit reservoir after a discontinuity in this stream.
+    pub fn reset(&mut self) {
+        self.state = State::new(self.codec);
+    }
+
+    /// Decode a complete packet into the first one or two output planes, in channel order.
+    ///
+    /// Each plane must hold the full untrimmed frame (at most 1,152 samples). The returned range
+    /// selects the samples to play from each plane, accounting for packet trims when gapless
+    /// playback is enabled. Samples beyond the untrimmed frame and extra planes are untouched.
+    ///
+    /// An undersized output returns [`Error::LimitError`] before decoding starts. The caller can
+    /// retry the same packet with more space. Discard any output from a malformed packet.
+    pub fn decode_into<O: PlanarAudioOutput<f32> + ?Sized>(
+        &mut self,
+        packet: &PacketRef<'_>,
+        output: &mut O,
+    ) -> Result<Range<usize>> {
         let mut reader = packet.as_buf_reader();
-
         let header = header::read_frame_header(&mut reader)?;
-
-        // The packet should be the size stated in the header.
         if header.frame_size != reader.bytes_available() as usize {
             return decode_error("mpa: invalid packet length");
         }
-
-        // The audio buffer can only be created after the first frame is decoded.
-        if self.buf.is_unused() {
-            self.buf = AudioBuffer::new(header.spec(), 1152);
+        if header.codec() != self.codec {
+            return decode_error("mpa: invalid mpeg audio layer");
         }
-        else {
-            // Ensure the packet contains an audio frame with the same signal specification as the
-            // buffer.
-            //
-            // TODO: Is it worth it to support changing signal specifications?
-            if self.buf.spec() != &header.spec() {
-                return decode_error("mpa: invalid audio buffer signal spec for packet");
+        let spec = header.spec();
+        if self.spec.as_ref().is_some_and(|previous| previous != &spec) {
+            return decode_error("mpa: invalid audio buffer signal spec for packet");
+        }
+
+        let frames = usize::from(header.num_frames());
+        let mut planes: [&mut [f32]; 2] = Default::default();
+        let planes = &mut planes[..header.n_channels()];
+        {
+            let mut available = output.prepare_planes(&spec, frames)?;
+            for plane in &mut *planes {
+                *plane = available
+                    .next()
+                    .and_then(|samples| samples.get_mut(..frames))
+                    .ok_or(Error::LimitError("mpa: insufficient output space"))?;
             }
         }
-
-        // Clear the audio buffer.
-        self.buf.clear();
-
-        // Choose the decode step based on the MPEG layer and the current codec ID.
         match &mut self.state {
             #[cfg(feature = "mp1")]
-            State::Layer1(layer) if header.layer == MpegLayer::Layer1 => {
-                layer.decode(&mut reader, &header, &mut self.buf)?;
-            }
+            State::Layer1(layer) => layer.decode(&mut reader, &header, planes)?,
             #[cfg(feature = "mp2")]
-            State::Layer2(layer) if header.layer == MpegLayer::Layer2 => {
-                layer.decode(&mut reader, &header, &mut self.buf)?;
-            }
+            State::Layer2(layer) => layer.decode(&mut reader, &header, planes)?,
             #[cfg(feature = "mp3")]
-            State::Layer3(layer) if header.layer == MpegLayer::Layer3 => {
-                layer.decode(&mut reader, &header, &mut self.buf)?;
-            }
-            _ => return decode_error("mpa: invalid mpeg audio layer"),
+            State::Layer3(layer) => layer.decode(&mut reader, &header, planes)?,
         }
+        self.spec.get_or_insert(spec);
 
-        // Trim gaps.
-        if self.opts.gapless {
-            self.buf.trim(packet.trim_start.get() as usize, packet.trim_end.get() as usize);
+        if !self.opts.gapless {
+            return Ok(0..frames);
         }
+        let trim_end = packet.trim_end.get().min(frames as u64) as usize;
+        let end = frames - trim_end;
+        let start = packet.trim_start.get().min(end as u64) as usize;
+        Ok(start..end)
+    }
+}
 
-        Ok(())
+/// MPEG1 and MPEG2 audio layer 1, 2, and 3 decoder.
+pub struct MpaDecoder {
+    params: AudioCodecParameters,
+    decoder: MpaFrameDecoder,
+    buf: AudioBuffer<f32>,
+}
+
+impl MpaDecoder {
+    pub fn try_new(params: &AudioCodecParameters, opts: &AudioDecoderOptions) -> Result<Self> {
+        let decoder = MpaFrameDecoder::try_new(params.codec, opts)?;
+        Ok(Self { params: params.clone(), decoder, buf: Default::default() })
     }
 }
 
@@ -152,17 +203,20 @@ impl AudioDecoder for MpaDecoder {
     }
 
     fn reset(&mut self) {
-        // Fully reset the decoder state.
-        self.state = State::new(self.params.codec);
+        self.decoder.reset();
     }
 
     fn decode_ref(&mut self, packet: &PacketRef<'_>) -> Result<GenericAudioBufferRef<'_>> {
-        if let Err(e) = self.decode_inner(packet) {
-            self.buf.clear();
-            Err(e)
-        }
-        else {
-            Ok(self.buf.as_generic_audio_buffer_ref())
+        match self.decoder.decode_into(packet, &mut self.buf) {
+            Ok(valid) => {
+                self.buf.truncate(valid.end);
+                self.buf.shift(valid.start);
+                Ok(self.buf.as_generic_audio_buffer_ref())
+            }
+            Err(e) => {
+                self.buf.clear();
+                Err(e)
+            }
         }
     }
 

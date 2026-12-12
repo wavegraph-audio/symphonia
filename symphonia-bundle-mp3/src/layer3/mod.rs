@@ -9,7 +9,6 @@ use core::fmt;
 
 use alloc::boxed::Box;
 
-use symphonia_core::audio::{AudioBuffer, AudioMut};
 use symphonia_core::errors::{Error, Result, decode_error};
 use symphonia_core::io::{
     BitReaderLtr, BufReader, IoError, ReadBitsLtr, ReadBytes, is_other_error,
@@ -385,7 +384,7 @@ impl Layer for Layer3 {
         &mut self,
         reader: &mut BufReader<'_>,
         header: &FrameHeader,
-        out: &mut AudioBuffer<f32>,
+        out: &mut [&mut [f32]],
     ) -> Result<()> {
         // Initialize an empty FrameData to store the side_info and main_data portions of the
         // frame.
@@ -443,12 +442,7 @@ impl Layer for Layer3 {
                 stereo::stereo(header, granule, &mut self.samples[gr])?;
             }
 
-            // Each granule will yield 576 samples. After reserving frames, all steps must be
-            // infalliable.
-            out.render_uninit(Some(576));
-
-            // The next steps are independant of channel count.
-            for ch in 0..header.n_channels() {
+            for (ch, plane) in out.iter_mut().enumerate() {
                 // Reorder the spectral samples in short blocks into sub-band order.
                 hybrid_synthesis::reorder(
                     header,
@@ -472,16 +466,11 @@ impl Layer for Layer3 {
                 hybrid_synthesis::frequency_inversion(&mut self.samples[gr][ch]);
 
                 // Perform polyphase synthesis and generate PCM samples.
-                let out_ch_samples = match out.plane_mut(ch) {
-                    Some(p) => p,
-                    None => return decode_error("mp3: missing audio plane"),
-                };
-
                 synthesis::synthesis(
                     &mut self.synthesis[ch],
                     18,
                     &self.samples[gr][ch],
-                    &mut out_ch_samples[(gr * 576)..((gr + 1) * 576)],
+                    &mut plane[(gr * 576)..((gr + 1) * 576)],
                 );
             }
         }

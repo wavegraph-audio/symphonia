@@ -27,6 +27,8 @@ use alloc::vec::Vec;
 
 use core::ops::Range;
 
+use crate::errors::{Result, limit_error};
+
 mod buf;
 mod channels;
 mod generic;
@@ -70,6 +72,73 @@ impl AudioSpec {
     /// Get the channels.
     pub fn channels(&self) -> &Channels {
         &self.channels
+    }
+}
+
+/// A destination for a packet of planar audio.
+///
+/// A decoder requests output after it learns the audio specification and untrimmed frame count.
+/// Slices and arrays of writable planes reuse their existing storage, leaving extra channels and
+/// samples untouched. An [`AudioBuffer`] can allocate storage on the first request and grow it
+/// when a later request needs more frames.
+///
+/// ```
+/// use symphonia_core::audio::{AudioSpec, Channels, PlanarAudioOutput};
+///
+/// let spec = AudioSpec::new(48_000, Channels::Discrete(2));
+/// let mut output = [[0i16; 128]; 2];
+/// for plane in output.prepare_planes(&spec, 64)? {
+///     plane.fill(42);
+/// }
+/// assert_eq!(output[0][63], 42);
+/// assert_eq!(output[0][64], 0);
+/// # Ok::<(), symphonia_core::errors::Error>(())
+/// ```
+pub trait PlanarAudioOutput<S: Sample> {
+    /// Prepare writable planes in the channel order specified by `spec`.
+    ///
+    /// Return an error if the destination cannot provide one plane per channel with room for
+    /// `frames` samples each. The caller writes only the first `frames` samples of each
+    /// requested plane. Implementations may leave their previous contents in place.
+    fn prepare_planes<'a>(
+        &'a mut self,
+        spec: &AudioSpec,
+        frames: usize,
+    ) -> Result<impl Iterator<Item = &'a mut [S]>>
+    where
+        S: 'a;
+}
+
+impl<S: Sample, P: AsMut<[S]>> PlanarAudioOutput<S> for [P] {
+    fn prepare_planes<'a>(
+        &'a mut self,
+        spec: &AudioSpec,
+        frames: usize,
+    ) -> Result<impl Iterator<Item = &'a mut [S]>>
+    where
+        S: 'a,
+    {
+        let Some(planes) = self.get_mut(..spec.channels().count())
+        else {
+            return limit_error("too few output planes");
+        };
+        if planes.iter_mut().any(|plane| plane.as_mut().len() < frames) {
+            return limit_error("output plane is too short");
+        }
+        Ok(planes.iter_mut().map(move |plane| &mut plane.as_mut()[..frames]))
+    }
+}
+
+impl<S: Sample, P: AsMut<[S]>, const N: usize> PlanarAudioOutput<S> for [P; N] {
+    fn prepare_planes<'a>(
+        &'a mut self,
+        spec: &AudioSpec,
+        frames: usize,
+    ) -> Result<impl Iterator<Item = &'a mut [S]>>
+    where
+        S: 'a,
+    {
+        self.as_mut_slice().prepare_planes(spec, frames)
     }
 }
 
