@@ -37,8 +37,7 @@ fn build_fft_twiddle_table<const N: usize>() -> Box<[Complex<f32>; N]> {
         })
         .collect();
 
-    // UNWRAP: The vector was initialized to be the correct size.
-    table.into_boxed_slice().try_into().unwrap()
+    table.into_boxed_slice().try_into().expect("one twiddle factor per index in 0..N")
 }
 
 fft_twiddle_table!(6, FFT_TWIDDLE_TABLE_64);
@@ -115,10 +114,10 @@ impl Fft {
         // Start FFT recursion.
         match n {
             1 => (),
-            2 => fft2(x.try_into().unwrap()),
-            4 => fft4(x.try_into().unwrap()),
-            8 => fft8(x.try_into().unwrap()),
-            16 => fft16(x.try_into().unwrap()),
+            2 => fft2(x.try_into().expect("buffer length matches the selected FFT size")),
+            4 => fft4(x.try_into().expect("buffer length matches the selected FFT size")),
+            8 => fft8(x.try_into().expect("buffer length matches the selected FFT size")),
+            16 => fft16(x.try_into().expect("buffer length matches the selected FFT size")),
             _ => transform(x, n),
         }
     }
@@ -137,10 +136,10 @@ impl Fft {
         // Start FFT recursion.
         match n {
             1 => (),
-            2 => fft2(y.try_into().unwrap()),
-            4 => fft4(y.try_into().unwrap()),
-            8 => fft8(y.try_into().unwrap()),
-            16 => fft16(y.try_into().unwrap()),
+            2 => fft2(y.try_into().expect("buffer length matches the selected FFT size")),
+            4 => fft4(y.try_into().expect("buffer length matches the selected FFT size")),
+            8 => fft8(y.try_into().expect("buffer length matches the selected FFT size")),
+            16 => fft16(y.try_into().expect("buffer length matches the selected FFT size")),
             _ => transform(y, n),
         }
     }
@@ -262,8 +261,8 @@ fn transform(x: &mut [Complex<f32>], n: usize) {
             for pair in x.chunks_exact_mut(step << 1) {
                 // Split the chunk into two adjacent halves and compute the FFT of each.
                 let (even, odd) = pair.split_at_mut(step);
-                fft32(even.try_into().unwrap());
-                fft32(odd.try_into().unwrap());
+                fft32(even.try_into().expect("half of a 64-point chunk"));
+                fft32(odd.try_into().expect("half of a 64-point chunk"));
 
                 // Merge the two adjacent halves back into one chunk.
                 merge(even, odd, twiddles);

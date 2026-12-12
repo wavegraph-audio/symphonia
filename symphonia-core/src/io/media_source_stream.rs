@@ -360,8 +360,7 @@ impl MediaSourceStream<'_> {
         Ok(read_len - buf.len())
     }
 
-    /// Seeks the stream to the specified position using the underlying source. Returns the position
-    /// seeked to.
+    /// Seeks the underlying source and returns the new stream position.
     fn seek_stream(&mut self, pos: SeekFrom) -> IoResult<u64> {
         // The current position of the underlying reader is ahead of the current position of the
         // MediaSourceStream by how ever many bytes have not been read from the read-ahead buffer

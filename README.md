@@ -197,14 +197,16 @@ For a more complete application, see [`symphonia-play`](https://github.com/pdelj
 
 ## Embedding without the Standard Library
 
-Symphonia also builds in `no_std` environments by disabling default features and enabling the codecs and formats you need:
+The WaveGraph fork includes the [`no_std` port by NellowTCS](https://github.com/pdeljanov/Symphonia/pull/553).
+It requires an allocator. Select the codecs and container formats your application needs.
+For example, this configuration reads MP3, FLAC, PCM WAV and AIFF, and AAC-LC or ALAC in M4A.
 
 ```toml
-[dependencies]
-symphonia = { version = "0.6", default-features = false, features = ["vorbis", "ogg"] }
+[dependencies.symphonia]
+git = "https://github.com/wavegraph-audio/symphonia"
+default-features = false
+features = ["mp3", "flac", "pcm", "wav", "aiff", "isomp4", "aac", "alac"]
 ```
-
-`no_std` builds require `alloc` and are intended for embedded and `wasm32-unknown-unknown` targets. The `std` feature is enabled by default; disabling default features selects a `no_std` build.
 
 ## Tools
 

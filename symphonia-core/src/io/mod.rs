@@ -156,17 +156,11 @@ pub trait MediaSource: Send + Sync {
     /// Reads bytes from the source into the provided buffers, returning the total number of bytes
     /// read.
     ///
-    /// The default implementation reads into each buffer sequentially.
+    /// The default implementation calls `read` once with the first non-empty buffer, or an empty
+    /// slice if all buffers are empty.
     fn read_vectored(&mut self, bufs: &mut [IoSliceMut<'_>]) -> IoResult<usize> {
-        let mut total_read = 0;
-        for buf in bufs {
-            let read = self.read(buf.as_mut_slice())?;
-            total_read += read;
-            if read < buf.len() {
-                break;
-            }
-        }
-        Ok(total_read)
+        let buf = bufs.iter_mut().find(|buf| !buf.is_empty());
+        self.read(buf.map_or(&mut [], IoSliceMut::as_mut_slice))
     }
 
     /// Seeks the source to the specified position, returning the new position.
