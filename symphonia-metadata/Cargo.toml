@@ -38,7 +38,7 @@ riff = [
 [dependencies]
 log = { workspace = true }
 once_cell = { version = "1.21", default-features = false, features = ["alloc", "race"] }
-regex = { version = "1", default-features = false, features = ["unicode"] }
+regex = { version = "1.9", default-features = false, features = ["unicode"] }
 smallvec = { workspace = true }
 
 [dependencies.symphonia-core]
