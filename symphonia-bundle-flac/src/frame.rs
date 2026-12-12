@@ -10,8 +10,10 @@ use symphonia_core::errors::{Result, decode_error};
 use symphonia_core::io::{Monitor, MonitorStream, ReadBytes};
 
 /// The minimum FLAC frame header size including the sync bytes.
+#[cfg(feature = "alloc")]
 pub const FLAC_MIN_FRAME_HEADER_SIZE: usize = 6;
 /// The maximum FLAC frame header size including the sync bytes.
+#[cfg(feature = "alloc")]
 pub const FLAC_MAX_FRAME_HEADER_SIZE: usize = 16;
 
 /// The maximum FLAC frame size.
@@ -39,8 +41,8 @@ pub enum BlockSequence {
 /// Difference channel are stored.
 #[derive(Debug)]
 pub enum ChannelAssignment {
-    /// All channels are independantly coded and no decorrelation step is required.
-    Independant(u32),
+    /// All channels are independently coded and no decorrelation step is required.
+    Independent(u32),
     /// Channel 0 is the Left channel, and channel 1 is a Difference channel. The Right channel
     /// is restored by subtracting the Difference channel from the Left channel (R = L - D).
     LeftSide,
@@ -61,6 +63,28 @@ pub struct FrameHeader {
     pub sample_rate: Option<u32>,
 }
 
+impl FrameHeader {
+    pub(super) fn matches(&self, rate: u32, bps: u32, channels: usize, max_frames: u16) -> bool {
+        let count = match self.channel_assignment {
+            ChannelAssignment::Independent(count) => count as usize,
+            _ => 2,
+        };
+        self.sample_rate.is_none_or(|value| value == rate)
+            && self.bits_per_sample.is_none_or(|value| value == bps)
+            && count == channels
+            && self.block_num_samples <= max_frames
+    }
+}
+
+pub(super) fn read_packet_header(reader: &mut impl ReadBytes) -> Result<FrameHeader> {
+    let sync = reader.read_be_u16()?;
+    if sync & !1 != 0xfff8 {
+        return decode_error("flac: invalid frame sync");
+    }
+    read_frame_header(reader, sync)
+}
+
+#[cfg(feature = "alloc")]
 pub fn sync_frame<B: ReadBytes>(reader: &mut B) -> Result<u16> {
     let mut sync = 0u16;
 
@@ -193,7 +217,7 @@ pub fn read_frame_header<B: ReadBytes>(reader: &mut B, sync: u16) -> Result<Fram
     };
 
     let channel_assignment = match channels_enc {
-        0x0..=0x7 => ChannelAssignment::Independant(channels_enc + 1),
+        0x0..=0x7 => ChannelAssignment::Independent(channels_enc + 1),
         0x8 => ChannelAssignment::LeftSide,
         0x9 => ChannelAssignment::RightSide,
         0xa => ChannelAssignment::MidSide,
@@ -202,7 +226,7 @@ pub fn read_frame_header<B: ReadBytes>(reader: &mut B, sync: u16) -> Result<Fram
         }
     };
 
-    // End of freame header, pop off CRC8 checksum.
+    // End of frame header, pop off CRC8 checksum.
     let crc8_computed = reader_crc8.monitor().crc();
 
     // Get expected CRC8 checksum from the header.
@@ -222,6 +246,7 @@ pub fn read_frame_header<B: ReadBytes>(reader: &mut B, sync: u16) -> Result<Fram
 }
 
 /// A very quick check if the provided buffer is likely be a FLAC frame header.
+#[cfg(feature = "alloc")]
 pub fn is_likely_frame_header(buf: &[u8]) -> bool {
     // Minimum frame header size.
     if buf.len() < FLAC_MIN_FRAME_HEADER_SIZE {

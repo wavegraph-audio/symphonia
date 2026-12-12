@@ -11,7 +11,6 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-#[cfg(not(feature = "std"))]
 use num_traits::float::Float;
 
 use symphonia_core::errors::Result;
@@ -21,7 +20,7 @@ use crate::aac::common::{MAX_SFBS, MAX_WINDOWS};
 
 #[inline(always)]
 fn iquant(val: f32) -> f32 {
-    if val < 0.0 { -((-val).powf(4.0 / 3.0)) } else { val.powf(4.0 / 3.0) }
+    if val < 0.0 { -Float::powf(-val, 4.0 / 3.0) } else { Float::powf(val, 4.0 / 3.0) }
 }
 
 #[inline(always)]
@@ -30,7 +29,7 @@ fn requant(val: f32, scale: f32) -> f32 {
         return 0.0;
     }
     let bval = val / scale;
-    if bval >= 0.0 { val.powf(3.0 / 4.0) } else { -((-val).powf(3.0 / 4.0)) }
+    if bval >= 0.0 { Float::powf(val, 3.0 / 4.0) } else { -Float::powf(-val, 3.0 / 4.0) }
 }
 
 #[derive(Clone, Copy)]

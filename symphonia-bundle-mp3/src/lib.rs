@@ -15,14 +15,20 @@
 #![allow(clippy::manual_range_contains)]
 #![cfg_attr(not(feature = "std"), no_std)]
 
+#[cfg(feature = "alloc")]
 #[macro_use]
 extern crate alloc;
 
 // Shared modules.
 mod common;
 mod header;
+mod packet_reader;
+mod tags;
+
+pub use packet_reader::MpaPacketReader;
 
 // Demuxer module.
+#[cfg(feature = "alloc")]
 mod demuxer;
 
 // Decoder modules.
@@ -43,14 +49,19 @@ mod layer2;
 #[cfg(feature = "mp3")]
 mod layer3;
 
+#[cfg(all(feature = "alloc", any(feature = "mp1", feature = "mp2", feature = "mp3")))]
+pub use decoder::MpaDecoder;
 #[cfg(any(feature = "mp1", feature = "mp2", feature = "mp3"))]
-pub use decoder::{MpaDecoder, MpaFrameDecoder};
+pub use decoder::{MpaFrameDecoder, MpaFrameInfo};
+#[cfg(feature = "alloc")]
 pub use demuxer::MpaReader;
 
 // For SemVer compatibility in v0.5.x series.
 #[deprecated = "use `symphonia_bundle_mp3::MpaDecoder` instead"]
 #[cfg(any(feature = "mp1", feature = "mp2", feature = "mp3"))]
+#[cfg(feature = "alloc")]
 pub type Mp3Decoder = MpaDecoder;
 
 #[deprecated = "use `symphonia_bundle_mp3::MpaReader` instead"]
+#[cfg(feature = "alloc")]
 pub type Mp3Reader<'s> = MpaReader<'s>;

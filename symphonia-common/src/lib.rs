@@ -14,6 +14,7 @@
 // Build without the standard library when the `std` feature is disabled.
 #![cfg_attr(not(feature = "std"), no_std)]
 
+#[cfg(any(test, feature = "alloc"))]
 extern crate alloc;
 
 pub mod apple;

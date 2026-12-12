@@ -15,14 +15,14 @@ version.workspace = true
 [features]
 default = ["std"]
 
-# Enable standard-library I/O support. Disable for `no_std` (default-features = false).
-#
-# Forward `symphonia-metadata/std` so the metadata reader stays on the standard library in `std`
-# builds (it is otherwise pulled in `no_std`).
-std = ["symphonia-core/std", "symphonia-common/std", "symphonia-metadata/std"]
+# Owned packets, buffered file I/O, metadata, and codec registration.
+alloc = ["symphonia-core/alloc", "symphonia-common/alloc", "dep:symphonia-metadata", "dep:log"]
+
+# Enable standard-library I/O and the owned API.
+std = ["alloc", "symphonia-core/std", "symphonia-common/std", "symphonia-metadata/std"]
 
 [dependencies]
-log = { workspace = true }
+log = { workspace = true, optional = true }
 
 [dependencies.symphonia-common]
 version = "0.6.1"
@@ -35,6 +35,7 @@ path = "../symphonia-core"
 default-features = false
 
 [dependencies.symphonia-metadata]
+optional = true
 version = "0.6.1"
 path = "../symphonia-metadata"
 default-features = false

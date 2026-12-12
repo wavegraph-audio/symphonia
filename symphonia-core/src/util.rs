@@ -544,6 +544,10 @@ pub mod text {
     #[cfg(test)]
     #[allow(clippy::byte_char_slices)]
     mod tests {
+        #[cfg(not(feature = "std"))]
+        extern crate std;
+        #[cfg(not(feature = "std"))]
+        use self::std::string::String;
         #[test]
         fn verify_decode_utf16be() {
             use super::decode_utf16be_lossy;

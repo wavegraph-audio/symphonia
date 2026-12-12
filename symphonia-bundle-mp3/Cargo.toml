@@ -16,17 +16,27 @@ version.workspace = true
 default = ["mp1", "mp2", "mp3", "std"]
 
 # Enable standard-library I/O support. Disable for `no_std` (default-features = false).
-std = ["symphonia-core/std", "num-traits/std"]
+alloc = ["symphonia-core/alloc"]
+std = ["alloc", "symphonia-core/std", "num-traits/std"]
 
 mp1 = []
 mp2 = []
-mp3 = []
+mp3 = ["dep:libm", "dep:symphonia-common"]
 
 [dependencies]
 log = { workspace = true }
-once_cell = { version = "1.21", default-features = false, features = ["alloc", "race"] }
 num-traits = { version = "0.2.19", default-features = false, features = ["libm"] }
 symphonia-core = { version = "0.6.1", path = "../symphonia-core", default-features = false }
+
+[dependencies.symphonia-common]
+version = "0.6.1"
+path = "../symphonia-common"
+default-features = false
+features = ["mpeg-audio-tables"]
+optional = true
+
+[build-dependencies]
+libm = { version = "0.2", optional = true }
 
 [lints]
 workspace = true

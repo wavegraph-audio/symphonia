@@ -76,6 +76,7 @@ pub fn is_frame_header_word_synced(sync: u32) -> bool {
 
 /// Synchronize the provided reader to the end of the frame header, and return the frame header as
 /// as `u32`.
+#[cfg(feature = "alloc")]
 pub fn sync_frame<B: ReadBytes>(reader: &mut B) -> Result<u32> {
     let mut sync = 0u32;
 
@@ -97,6 +98,13 @@ pub fn sync_frame<B: ReadBytes>(reader: &mut B) -> Result<u32> {
     }
 
     Ok(sync)
+}
+
+pub fn parse_synced_header(header: u32) -> Result<FrameHeader> {
+    if !is_frame_header_word_synced(header) || !check_header(header) {
+        return decode_error("mpa: invalid frame header");
+    }
+    parse_frame_header(header)
 }
 
 pub fn parse_frame_header(header: u32) -> Result<FrameHeader> {
@@ -238,6 +246,7 @@ pub fn parse_frame_header(header: u32) -> Result<FrameHeader> {
 /// the frame header or an error.
 #[inline]
 #[allow(dead_code)]
+#[cfg(feature = "alloc")]
 pub fn read_frame_header<B: ReadBytes>(reader: &mut B) -> Result<FrameHeader> {
     // Synchronize and parse the frame header.
     parse_frame_header(sync_frame(reader)?)

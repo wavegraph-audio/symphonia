@@ -5,17 +5,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-use alloc::{boxed::Box, vec::Vec};
-
-use once_cell::race::OnceBox;
-
-use symphonia_core::io::vlc::*;
-
-#[rustfmt::skip]
-const MPEG_CODES_0: [u32; 0] = [ ];
-
-#[rustfmt::skip]
-const MPEG_BITS_0: [u8; 0] = [ ];
+use symphonia_core::io::{HuffmanCodebook, HuffmanTree};
 
 #[rustfmt::skip]
 const MPEG_CODES_1: [u32; 4] = [
@@ -495,128 +485,51 @@ const MPEG_QUADS_BITS_A: [u8; 16] = [1, 4, 4, 5, 4, 6, 5, 6, 4, 5, 5, 6, 5, 6, 6
 const MPEG_QUADS_CODES_B: [u32; 16] = [15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0];
 const MPEG_QUADS_BITS_B: [u8; 16] = [4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4];
 
-struct MpegTable {
-    codes: &'static [u32],
-    lens: &'static [u8],
-    wrap: u16,
-}
-struct MpegQuadsTable {
-    codes: &'static [u32],
-    lens: &'static [u8],
-    wrap: u16,
-}
-
-static MPEG_TABLES: [MpegTable; 18] = [
-    // Table 0
-    MpegTable { codes: &MPEG_CODES_0, lens: &MPEG_BITS_0, wrap: 0x0 },
-    // Table 1
-    MpegTable { codes: &MPEG_CODES_1, lens: &MPEG_BITS_1, wrap: 0x2 },
-    // Table 2
-    MpegTable { codes: &MPEG_CODES_2, lens: &MPEG_BITS_2, wrap: 0x3 },
-    // Table 3
-    MpegTable { codes: &MPEG_CODES_3, lens: &MPEG_BITS_3, wrap: 0x3 },
-    // Table 4 (not used)
-    MpegTable { codes: &MPEG_CODES_0, lens: &MPEG_BITS_0, wrap: 0x0 },
-    // Table 5
-    MpegTable { codes: &MPEG_CODES_5, lens: &MPEG_BITS_5, wrap: 0x4 },
-    // Table 6
-    MpegTable { codes: &MPEG_CODES_6, lens: &MPEG_BITS_6, wrap: 0x4 },
-    // Table 7
-    MpegTable { codes: &MPEG_CODES_7, lens: &MPEG_BITS_7, wrap: 0x6 },
-    // Table 8
-    MpegTable { codes: &MPEG_CODES_8, lens: &MPEG_BITS_8, wrap: 0x6 },
-    // Table 9
-    MpegTable { codes: &MPEG_CODES_9, lens: &MPEG_BITS_9, wrap: 0x6 },
-    // Table 10
-    MpegTable { codes: &MPEG_CODES_10, lens: &MPEG_BITS_10, wrap: 0x8 },
-    // Table 11
-    MpegTable { codes: &MPEG_CODES_11, lens: &MPEG_BITS_11, wrap: 0x8 },
-    // Table 12
-    MpegTable { codes: &MPEG_CODES_12, lens: &MPEG_BITS_12, wrap: 0x8 },
-    // Table 13
-    MpegTable { codes: &MPEG_CODES_13, lens: &MPEG_BITS_13, wrap: 0x10 },
-    // Table 14 (not used)
-    MpegTable { codes: &MPEG_CODES_0, lens: &MPEG_BITS_0, wrap: 0x0 },
-    // Table 15
-    MpegTable { codes: &MPEG_CODES_15, lens: &MPEG_BITS_15, wrap: 0x10 },
-    // Tables 16..24 (number of linbits vary)
-    MpegTable { codes: &MPEG_CODES_16, lens: &MPEG_BITS_16, wrap: 0x10 },
-    // Tables 24..32 (number of linbits vary)
-    MpegTable { codes: &MPEG_CODES_24, lens: &MPEG_BITS_24, wrap: 0x10 },
-];
-
-const MPEG_QUADS_TABLES: [MpegQuadsTable; 2] = [
-    // Table A
-    MpegQuadsTable { codes: &MPEG_QUADS_CODES_A, lens: &MPEG_QUADS_BITS_A, wrap: 0x10 },
-    // Table B
-    MpegQuadsTable { codes: &MPEG_QUADS_CODES_B, lens: &MPEG_QUADS_BITS_B, wrap: 0x10 },
-];
-
 pub const CODEBOOK_LINBITS: [u32; 32] = [
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3, 4, 6, 8, 10, 13, 4, 5, 6, 7, 8, 9, 11,
     13,
 ];
 
-fn mpeg_gen_value(i: u16, wrap: u16) -> u16 {
-    ((i / wrap) << 4) | (i % wrap)
-}
-
-static CODEBOOK_TABLES: OnceBox<[Codebook<Entry16x16>; 18]> = OnceBox::new();
-
-fn init_codebook_tables() -> Box<[Codebook<Entry16x16>; 18]> {
-    let mut codebooks: [Codebook<Entry16x16>; 18] = Default::default();
-
-    for (codebook, table) in codebooks.iter_mut().zip(&MPEG_TABLES) {
-        assert!(table.codes.len() == table.lens.len());
-
-        let len = table.codes.len() as u16;
-
-        // Generate values for the codebook.
-        let values: Vec<u16> = (0..len).map(|i| mpeg_gen_value(i, table.wrap)).collect();
-
-        // Generate the codebook.
-        let mut builder = CodebookBuilder::new(BitOrder::Verbatim);
-
-        // Decode a maximum of 8 bits per read.
-        builder.bits_per_read(8);
-
-        *codebook =
-            builder.make(table.codes, table.lens, &values).expect("valid static codebook data");
+const fn symbols<const N: usize>(wrap: usize) -> [u16; N] {
+    let mut values = [0; N];
+    let mut i = 0;
+    while i < N {
+        values[i] = (((i / wrap) << 4) | (i % wrap)) as u16;
+        i += 1;
     }
-
-    Box::new(codebooks)
+    values
 }
 
-pub(super) fn codebook_tables() -> &'static [Codebook<Entry16x16>; 18] {
-    CODEBOOK_TABLES.get_or_init(init_codebook_tables)
+macro_rules! book {
+    ($codes:ident, $lengths:ident, $wrap:literal) => {{
+        static TREE: HuffmanTree<{ $codes.len() - 1 }> =
+            HuffmanTree::new(&$codes, &$lengths, &symbols::<{ $codes.len() }>($wrap));
+        TREE.as_codebook()
+    }};
 }
 
-static QUADS_CODEBOOK_TABLE: OnceBox<[Codebook<Entry16x16>; 2]> = OnceBox::new();
+pub(super) static PAIRS: [HuffmanCodebook<'static>; 18] = [
+    HuffmanCodebook::EMPTY,
+    book!(MPEG_CODES_1, MPEG_BITS_1, 2),
+    book!(MPEG_CODES_2, MPEG_BITS_2, 3),
+    book!(MPEG_CODES_3, MPEG_BITS_3, 3),
+    HuffmanCodebook::EMPTY,
+    book!(MPEG_CODES_5, MPEG_BITS_5, 4),
+    book!(MPEG_CODES_6, MPEG_BITS_6, 4),
+    book!(MPEG_CODES_7, MPEG_BITS_7, 6),
+    book!(MPEG_CODES_8, MPEG_BITS_8, 6),
+    book!(MPEG_CODES_9, MPEG_BITS_9, 6),
+    book!(MPEG_CODES_10, MPEG_BITS_10, 8),
+    book!(MPEG_CODES_11, MPEG_BITS_11, 8),
+    book!(MPEG_CODES_12, MPEG_BITS_12, 8),
+    book!(MPEG_CODES_13, MPEG_BITS_13, 16),
+    HuffmanCodebook::EMPTY,
+    book!(MPEG_CODES_15, MPEG_BITS_15, 16),
+    book!(MPEG_CODES_16, MPEG_BITS_16, 16),
+    book!(MPEG_CODES_24, MPEG_BITS_24, 16),
+];
 
-fn init_quads_codebook_table() -> Box<[Codebook<Entry16x16>; 2]> {
-    let mut codebooks: [Codebook<Entry16x16>; 2] = Default::default();
-
-    for (codebook, table) in codebooks.iter_mut().zip(&MPEG_QUADS_TABLES) {
-        assert!(table.codes.len() == table.lens.len());
-
-        let len = table.codes.len() as u16;
-
-        // Generate values for the codebook.
-        let values: Vec<u16> = (0..len).map(|i| mpeg_gen_value(i, table.wrap)).collect();
-
-        // Generate the codebook.
-        let mut builder = CodebookBuilder::new(BitOrder::Verbatim);
-
-        // Decode a maximum of 8 bits per read.
-        builder.bits_per_read(8);
-
-        *codebook =
-            builder.make(table.codes, table.lens, &values).expect("valid static codebook data");
-    }
-
-    Box::new(codebooks)
-}
-
-pub(super) fn quads_codebook_table() -> &'static [Codebook<Entry16x16>; 2] {
-    QUADS_CODEBOOK_TABLE.get_or_init(init_quads_codebook_table)
-}
+pub(super) static QUADS: [HuffmanCodebook<'static>; 2] = [
+    book!(MPEG_QUADS_CODES_A, MPEG_QUADS_BITS_A, 16),
+    book!(MPEG_QUADS_CODES_B, MPEG_QUADS_BITS_B, 16),
+];

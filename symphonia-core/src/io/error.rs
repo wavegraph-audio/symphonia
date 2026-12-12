@@ -53,7 +53,7 @@ impl IoErrorKind {
 
 /// `IoError` is the error type used by all Symphonia I/O readers and streams.
 ///
-/// This is a lightweight equivalent of [`std::io::Error`] for builds without the standard library
+/// This is a lightweight equivalent of `std::io::Error` for builds without the standard library
 #[cfg(not(feature = "std"))]
 #[derive(Debug)]
 pub struct IoError {

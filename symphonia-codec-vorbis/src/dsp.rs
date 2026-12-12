@@ -5,15 +5,19 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+#[cfg(feature = "alloc")]
 use alloc::vec::Vec;
 
+#[cfg(feature = "alloc")]
 use symphonia_core::dsp::mdct::Imdct;
 
+#[cfg(feature = "alloc")]
 use super::window::Windows;
 
+#[cfg(feature = "alloc")]
 pub struct Dsp {
     /// DSP channels (max. 256 per-spec, but actually limited to 32 by Symphonia).
-    pub channels: Vec<DspChannel>,
+    pub channels: Vec<DspChannel<Vec<f32>>>,
     /// IMDCT for short-blocks.
     pub imdct_short: Imdct,
     /// IMDCT for long-blocks.
@@ -24,6 +28,7 @@ pub struct Dsp {
     pub prev_block_flag: Option<bool>,
 }
 
+#[cfg(feature = "alloc")]
 impl Dsp {
     pub fn reset(&mut self) {
         for channel in &mut self.channels {
@@ -34,24 +39,25 @@ impl Dsp {
     }
 }
 
-pub struct DspChannel {
+pub struct DspChannel<S> {
     /// The channel floor buffer.
-    pub floor: Vec<f32>,
+    pub floor: S,
     /// The channel residue buffer.
-    pub residue: Vec<f32>,
+    pub residue: S,
     /// Do not decode!
     pub do_not_decode: bool,
     /// The output buffer for the IMDCT.
-    imdct: Vec<f32>,
+    pub imdct: S,
     /// Samples saved from the last IMDCT for overlap-add.
-    overlap: Vec<f32>,
+    pub overlap: S,
     /// Short block size.
-    bs0: usize,
+    pub bs0: usize,
     /// Long block size.
-    bs1: usize,
+    pub bs1: usize,
 }
 
-impl DspChannel {
+#[cfg(feature = "alloc")]
+impl DspChannel<Vec<f32>> {
     pub fn new(bs0_exp: u8, bs1_exp: u8) -> Self {
         let bs0 = 1 << bs0_exp;
         let bs1 = 1 << bs1_exp;
@@ -66,23 +72,25 @@ impl DspChannel {
             bs1,
         }
     }
+}
 
+impl<S: core::ops::DerefMut<Target = [f32]>> DspChannel<S> {
     pub fn synth(
         &mut self,
         block_flag: bool,
         prev_block_flag: bool,
-        windows: &Windows,
-        imdct: &mut Imdct,
+        windows: [&[f32]; 2],
+        imdct: impl FnOnce(&[f32], &mut [f32]),
         buf: &mut [f32],
     ) {
         // Block size of the current block.
         let bs = if block_flag { self.bs1 } else { self.bs0 };
 
         // Perform the inverse MDCT on the audio spectrum.
-        imdct.imdct(&self.floor[..bs / 2], &mut self.imdct[..bs]);
+        imdct(&self.floor[..bs / 2], &mut self.imdct[..bs]);
 
         // Overlap-add and windowing with the previous buffer.
-        let win = if block_flag && prev_block_flag { &windows.long } else { &windows.short };
+        let win = windows[usize::from(block_flag && prev_block_flag)];
 
         if prev_block_flag == block_flag {
             // Both the previous and current blocks are either short or long, or there was no

@@ -16,10 +16,8 @@ version.workspace = true
 default = ["std"]
 
 # Enable standard-library I/O support. Disable for `no_std` (default-features = false).
-std = ["symphonia-core/std", "symphonia-common/std"]
-
-[dependencies]
-log = { workspace = true }
+alloc = ["symphonia-core/alloc", "symphonia-common/alloc"]
+std = ["alloc", "symphonia-core/std", "symphonia-common/std"]
 
 [dependencies.symphonia-common]
 version = "0.6.1"

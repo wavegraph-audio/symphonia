@@ -18,9 +18,6 @@ use symphonia_core::io::*;
 use symphonia_core::meta::{Metadata, MetadataLog, MetadataSideData};
 use symphonia_core::support_format;
 
-#[cfg(feature = "std")]
-use std::io::{Seek, SeekFrom};
-
 use log::{debug, info, warn};
 
 use super::common::SideData;
@@ -201,7 +198,7 @@ impl<'s> OggReader<'s> {
                 let mid_byte_pos = (start_byte_pos + end_byte_pos) / 2;
 
                 // Seek to the middle of the byte range.
-                self.reader.seek(SeekFrom::Start(mid_byte_pos))?;
+                self.reader.seek_stream(SeekFrom::Start(mid_byte_pos))?;
 
                 // Read the next page.
                 match self.pages.next_page_for_serial(&mut self.reader, serial) {
@@ -248,7 +245,7 @@ impl<'s> OggReader<'s> {
             // If the bisection did not converge, then the linear search must continue from the
             // lower-bound (start) position of what would've been the next iteration of bisection.
             if start_byte_pos != end_byte_pos {
-                self.reader.seek(SeekFrom::Start(start_byte_pos))?;
+                self.reader.seek_stream(SeekFrom::Start(start_byte_pos))?;
 
                 match self.pages.next_page_for_serial(&mut self.reader, serial) {
                     Ok(_) => (),

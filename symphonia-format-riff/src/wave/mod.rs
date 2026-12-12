@@ -5,12 +5,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-#[cfg(feature = "std")]
-use std::io::{Seek, SeekFrom};
-
 use alloc::{boxed::Box, string::String, vec::Vec};
 
-#[cfg(not(feature = "std"))]
 use symphonia_core::io::SeekFrom;
 
 use symphonia_core::codecs::CodecParameters;
@@ -305,7 +301,7 @@ impl FormatReader for WavReader<'_> {
         // If the reader supports seeking we can seek directly to the frame's offset wherever it may
         // be.
         if self.reader.is_seekable() {
-            self.reader.seek(SeekFrom::Start(seek_pos))?;
+            self.reader.seek_stream(SeekFrom::Start(seek_pos))?;
         }
         // If the reader does not support seeking, we can only emulate forward seeks by consuming
         // bytes. If the reader has to seek backwards, return an error.

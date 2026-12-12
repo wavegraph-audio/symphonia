@@ -11,6 +11,11 @@ use symphonia_core::codecs::audio::well_known::profiles::*;
 use symphonia_core::errors::{Result, decode_error, unsupported_error};
 use symphonia_core::io::{BitReaderLtr, FiniteBitStream, ReadBitsLtr};
 
+/// Inverse-quantized magnitudes for integer Huffman values in AAC and MPEG Layer III.
+/// Each entry equals its index raised to the power of 4/3.
+#[cfg(feature = "mpeg-audio-tables")]
+pub static POW43: [f32; 8207] = include!(concat!(env!("OUT_DIR"), "/pow43.rs"));
+
 /// MPEG4 audio object types.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

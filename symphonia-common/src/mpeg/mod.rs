@@ -13,5 +13,6 @@
 #![allow(clippy::manual_range_contains)]
 
 pub mod audio;
+#[cfg(feature = "alloc")]
 pub mod formats;
 pub mod video;

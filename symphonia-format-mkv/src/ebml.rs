@@ -5,11 +5,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-#[cfg(feature = "std")]
-use std::io::SeekFrom;
-
 use alloc::{boxed::Box, string::String, vec::Vec};
-#[cfg(not(feature = "std"))]
 use symphonia_core::io::SeekFrom;
 
 use symphonia_core::io::{IoError, MediaSource, ReadBytes, SeekBuffered};
@@ -403,7 +399,7 @@ impl<R: ReadEbml, S: EbmlSchema> EbmlIterator<R, S> {
     where
         R: MediaSource,
     {
-        self.reader.seek(SeekFrom::Start(state.pos))?;
+        self.reader.seek_stream(SeekFrom::Start(state.pos))?;
         self.current = state.current;
         self.stack = state.stack;
         Ok(())
@@ -442,7 +438,7 @@ impl<R: ReadEbml, S: EbmlSchema> EbmlIterator<R, S> {
         let child_pos = parent_pos.checked_add(offset).ok_or(EbmlError::SeekOutOfRange)?;
 
         // Seek to the child element position.
-        self.reader.seek(SeekFrom::Start(child_pos))?;
+        self.reader.seek_stream(SeekFrom::Start(child_pos))?;
 
         // Reset the iterator so that a call to next_element or next_header yields the child
         // element.

@@ -7,6 +7,7 @@
 
 //! The `dsp` module provides efficient implementations of common signal processing algorithms.
 
+#[cfg(feature = "alloc")]
 pub mod fft;
 pub mod mdct;
 

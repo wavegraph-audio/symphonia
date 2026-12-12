@@ -28,10 +28,7 @@ use symphonia_core::formats::probe::{
 };
 use symphonia_core::io::{MediaSourceStream, ReadBytes, ScopedStream, SeekBuffered};
 
-#[cfg(feature = "std")]
-use std::io::{Seek, SeekFrom};
-#[cfg(not(feature = "std"))]
-use symphonia_core::io::{MediaSource, SeekFrom};
+use symphonia_core::io::SeekFrom;
 use symphonia_core::meta::well_known::{METADATA_ID_APEV1, METADATA_ID_APEV2};
 use symphonia_core::meta::{
     MetadataBuffer, MetadataBuilder, MetadataInfo, MetadataOptions, MetadataReader, RawTag,
@@ -378,7 +375,7 @@ impl MetadataReader for ApeReader<'_> {
         if !header.is_header {
             // The current position is the first byte after the APE footer. After the seek, the
             // reader will be at the header (if the tag contains one), or the first item.
-            self.reader.seek(SeekFrom::Current(-(header.size as i64)))?;
+            self.reader.seek_stream(SeekFrom::Current(-(header.size as i64)))?;
 
             // If the APE tag contains a header, read it and do some verification checks. All header
             // and footer fields should match other than the `is_header` flag.

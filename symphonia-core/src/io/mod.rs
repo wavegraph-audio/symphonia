@@ -11,7 +11,7 @@
 //!  * A `Stream` consumes any source implementing [`ReadBytes`] one byte at a time.
 //!  * A `Reader` consumes a `&[u8]`.
 //!
-//! The sole exception to this rule is [`MediaSourceStream`] which consumes sources implementing
+//! The sole exception to this rule is `MediaSourceStream` which consumes sources implementing
 //! [`MediaSource`].
 //!
 //! All `Reader`s and `Stream`s operating on bytes of data at a time implement the [`ReadBytes`]
@@ -19,6 +19,7 @@
 //! either the [`ReadBitsLtr`] or [`ReadBitsRtl`] traits depending on the order in which they
 //! consume bits.
 
+#[cfg(feature = "alloc")]
 use alloc::{boxed::Box, vec::Vec};
 
 use core::mem;
@@ -29,15 +30,21 @@ use std::io;
 mod bit;
 mod buf_reader;
 mod error;
+mod huffman;
+#[cfg(feature = "alloc")]
 mod media_source_stream;
 mod monitor_stream;
+mod read_at;
 mod scoped_stream;
 
 pub use bit::*;
 pub use buf_reader::BufReader;
 pub use error::*;
+pub use huffman::{HuffmanCodebook, HuffmanTree};
+#[cfg(feature = "alloc")]
 pub use media_source_stream::{MediaSourceStream, MediaSourceStreamOptions};
 pub use monitor_stream::{Monitor, MonitorStream};
+pub use read_at::{ReadAt, SeekableReadAt, skip_id3v2};
 pub use scoped_stream::ScopedStream;
 
 /// `SeekFrom` specifies how to seek to a position relative to the start, end, or current position
@@ -119,12 +126,16 @@ impl<'a> Default for IoSliceMut<'a> {
 }
 
 /// `MediaSource` is an abstraction over a source of media bytes such as a file, an in-memory
-/// buffer, or a network stream. A source *must* implement this trait to be used by [`MediaSourceStream`].
+/// buffer, or a network stream. A source *must* implement this trait to be used by `MediaSourceStream`.
 ///
-/// Despite every source implementing the seek method, seeking is an optional capability that can be
-/// queried at runtime with [`MediaSource::is_seekable`].
+/// Call [`MediaSource::is_seekable`] to determine whether the source supports seeking.
 #[cfg(feature = "std")]
 pub trait MediaSource: io::Read + io::Seek + Send + Sync {
+    /// Seek using Symphonia's portable origin type.
+    fn seek_stream(&mut self, pos: SeekFrom) -> IoResult<u64> {
+        self.seek(pos.into())
+    }
+
     /// Returns if the source is seekable. This may be an expensive operation.
     fn is_seekable(&self) -> bool;
 
@@ -133,12 +144,16 @@ pub trait MediaSource: io::Read + io::Seek + Send + Sync {
 }
 
 /// `MediaSource` is an abstraction over a source of media bytes such as a file, an in-memory
-/// buffer, or a network stream. A source *must* implement this trait to be used by [`MediaSourceStream`].
+/// buffer, or a network stream. A source *must* implement this trait to be used by `MediaSourceStream`.
 ///
-/// Despite every source implementing the seek method, seeking is an optional capability that can be
-/// queried at runtime with [`MediaSource::is_seekable`].
+/// Call [`MediaSource::is_seekable`] to determine whether the source supports seeking.
 #[cfg(not(feature = "std"))]
 pub trait MediaSource: Send + Sync {
+    /// Seek using Symphonia's portable origin type.
+    fn seek_stream(&mut self, pos: SeekFrom) -> IoResult<u64> {
+        self.seek(pos)
+    }
+
     /// Returns if the source is seekable. This may be an expensive operation.
     fn is_seekable(&self) -> bool;
 
@@ -533,6 +548,7 @@ pub trait ReadBytes {
     /// Implementers of this trait that are passive observers of an inner reader, or are able to
     /// bound the allocation to a reasonable size through other means, should consider providing
     /// their own implementation.
+    #[cfg(feature = "alloc")]
     fn read_boxed_slice(&mut self, len: usize) -> IoResult<Box<[u8]>> {
         safe_read_into_boxed_slice(len, |buf| self.read_buf(buf))
     }
@@ -550,6 +566,7 @@ pub trait ReadBytes {
     /// Implementers of this trait that are passive observers of an inner reader, or are able to
     /// bound the allocation to a reasonable size through other means, should consider providing
     /// their own implementation.
+    #[cfg(feature = "alloc")]
     fn read_boxed_slice_exact(&mut self, len: usize) -> IoResult<Box<[u8]>> {
         safe_read_into_boxed_slice(len, |buf| {
             self.read_buf_exact(buf)?;
@@ -721,6 +738,7 @@ pub trait FiniteStream {
 ///
 /// This helper avoids pre-allocating the entire requested read length to avoid out-of-memory
 /// panics by reading progressively larger chunks.
+#[cfg(feature = "alloc")]
 fn safe_read_into_boxed_slice<R>(len: usize, mut read: R) -> IoResult<Box<[u8]>>
 where
     R: FnMut(&mut [u8]) -> IoResult<usize>,

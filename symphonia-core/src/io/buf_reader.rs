@@ -5,6 +5,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+#[cfg(feature = "alloc")]
 use alloc::boxed::Box;
 
 use core::cmp;
@@ -167,6 +168,7 @@ impl ReadBytes for BufReader<'_> {
         Ok(())
     }
 
+    #[cfg(feature = "alloc")]
     fn read_boxed_slice(&mut self, len: usize) -> IoResult<Box<[u8]>> {
         let len = cmp::min(self.buf.len() - self.pos, len);
 
@@ -180,6 +182,7 @@ impl ReadBytes for BufReader<'_> {
         Ok(buf.into_boxed_slice())
     }
 
+    #[cfg(feature = "alloc")]
     fn read_boxed_slice_exact(&mut self, len: usize) -> IoResult<Box<[u8]>> {
         if self.buf.len() - self.pos < len {
             return underrun_error();

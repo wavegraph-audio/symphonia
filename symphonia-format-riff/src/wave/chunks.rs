@@ -17,7 +17,7 @@ use symphonia_core::codecs::audio::well_known::{
     CODEC_ID_PCM_F64LE, CODEC_ID_PCM_MULAW, CODEC_ID_PCM_S16LE, CODEC_ID_PCM_S24LE,
     CODEC_ID_PCM_S32LE, CODEC_ID_PCM_U8,
 };
-use symphonia_core::errors::{Error, Result, decode_error, unsupported_error};
+use symphonia_core::errors::{Result, decode_error, unsupported_error};
 use symphonia_core::formats::Track;
 use symphonia_core::io::{MediaSourceStream, ReadBytes};
 use symphonia_core::meta::{MetadataBuilder, MetadataRevision};
@@ -28,6 +28,7 @@ use crate::common::{
     ByteOrder, ChunkParser, ChunksReader, FormatALaw, FormatAdpcm, FormatData, FormatExtensible,
     FormatIeeeFloat, FormatMuLaw, FormatPcm, NullChunks, PacketInfo, ParseChunk, ParseChunkTag,
 };
+use crate::pcm::map_wave_channel_count;
 
 use log::info;
 
@@ -712,17 +713,6 @@ fn test_fix_channel_mask() {
     assert_eq!(fix_wave_channel_mask(0b1111111, 0), 0);
     assert_eq!(fix_wave_channel_mask(0b101110111010, 5), 0b10111010);
     assert_eq!(fix_wave_channel_mask(0xFFFFFFFF, 8), 0b11111111);
-}
-
-/// Map a WAVE channel count to a set of channels.
-fn map_wave_channel_count(count: u16) -> Result<Channels> {
-    // There must be atleast one channel.
-    (1..)
-        .contains(&count)
-        .then(|| Position::from_count(u32::from(count)))
-        .flatten()
-        .map(Channels::Positioned)
-        .ok_or(Error::DecodeError("riff: invalid channel count"))
 }
 
 #[test]

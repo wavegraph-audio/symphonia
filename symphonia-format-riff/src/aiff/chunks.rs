@@ -18,7 +18,6 @@ use std::sync::Arc;
 use alloc::sync::Arc;
 
 use log::debug;
-use symphonia_core::audio::{Channels, layouts};
 use symphonia_core::codecs::audio::well_known::{
     CODEC_ID_PCM_ALAW, CODEC_ID_PCM_F32BE, CODEC_ID_PCM_F64BE, CODEC_ID_PCM_MULAW, CODEC_ID_PCM_S8,
     CODEC_ID_PCM_S16BE, CODEC_ID_PCM_S16LE, CODEC_ID_PCM_S24BE, CODEC_ID_PCM_S32BE,
@@ -34,8 +33,8 @@ use crate::common::{
     ChunkParser, FormatALaw, FormatData, FormatIeeeFloat, FormatMuLaw, FormatPcm, PacketInfo,
     ParseChunk, ParseChunkTag,
 };
-
-use extended::Extended;
+use crate::pcm::map_aiff_channel_count;
+use crate::pcm::read_sample_rate;
 
 /// `CommonChunk` is a required AIFF chunk, containing metadata.
 pub struct CommonChunk {
@@ -193,9 +192,11 @@ impl CommonChunk {
             FormatData::ALaw(alaw) => alaw.make_packet_info(),
             FormatData::MuLaw(mulaw) => mulaw.make_packet_info(),
             FormatData::IeeeFloat(ieee) => ieee.make_packet_info(),
+            #[cfg(feature = "wav")]
             FormatData::Extensible(_) => {
                 unsupported_error("aiff: packet info not implemented for format Extensible")
             }
+            #[cfg(feature = "wav")]
             FormatData::Adpcm(_) => {
                 unsupported_error("aiff: packet info not implemented for format Adpcm")
             }
@@ -246,9 +247,11 @@ impl fmt::Display for CommonChunk {
                 writeln!(f, "\t\tchannels: {},", ieee.channels)?;
                 writeln!(f, "\t\tcodec: {},", ieee.codec)?;
             }
+            #[cfg(feature = "wav")]
             FormatData::Extensible(_) => {
                 writeln!(f, "\tformat_data: Extensible DISPLAY UNSUPPORTED {{")?;
             }
+            #[cfg(feature = "wav")]
             FormatData::Adpcm(_) => {
                 writeln!(f, "\tformat_data: Adpcm DISPLAY UNSUPPORTED {{")?;
             }
@@ -506,26 +509,6 @@ impl ParseChunkTag for RiffAiffChunks {
     }
 }
 
-fn read_sample_rate<B: ReadBytes>(reader: &mut B) -> Result<NonZero<u32>> {
-    let mut buf: [u8; 10] = [0; 10];
-    reader.read_buf_exact(&mut buf)?;
-
-    let sample_rate_f64 = Extended::from_be_bytes(buf).to_f64();
-
-    // Do not allow infinite or NaN sample rates.
-    if sample_rate_f64.is_infinite() || sample_rate_f64.is_nan() {
-        return decode_error("aiff: sample rate is not a real number");
-    }
-
-    // Do not allow a 0 Hz sample rates.
-    let sample_rate = match NonZero::new(sample_rate_f64 as u32) {
-        Some(sample_rate) => sample_rate,
-        _ => return decode_error("aiff: sample rate cannot be 0"),
-    };
-
-    Ok(sample_rate)
-}
-
 fn ignore_pascal_string<B: ReadBytes>(reader: &mut B) -> Result<()> {
     let mut len = u64::from(reader.read_byte()?);
     if len & 1 == 0 {
@@ -551,17 +534,4 @@ fn read_pascal_string<B: ReadBytes>(reader: &mut B) -> Result<String> {
 fn decode_string(data: &[u8]) -> String {
     // Stop at a null-terminator. Control character usage is undefined in AIFF, so preserve them.
     text::decode_iso8859_1_lossy(data).take_while(text::filter::not_null).collect()
-}
-
-fn map_aiff_channel_count(count: u16) -> Result<Channels> {
-    let channels = match count {
-        0 => return decode_error("aiff: invalid channel count"),
-        1 => layouts::CHANNEL_LAYOUT_MONO,
-        2 => layouts::CHANNEL_LAYOUT_STEREO,
-        3 => layouts::CHANNEL_LAYOUT_3P0,
-        // Channel layouts consisting of more than 3 channels are poorly defined, or have
-        // conflicting definitions. Treat these cases as discrete channels.
-        _ => Channels::Discrete(count),
-    };
-    Ok(channels)
 }

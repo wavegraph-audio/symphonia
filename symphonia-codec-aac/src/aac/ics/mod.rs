@@ -11,14 +11,11 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-use alloc::{boxed::Box, vec::Vec};
-
-#[cfg(not(feature = "std"))]
 use num_traits::float::Float;
 
 use symphonia_core::errors::{Result, decode_error};
+use symphonia_core::io::HuffmanCodebook;
 use symphonia_core::io::ReadBitsLtr;
-use symphonia_core::io::vlc::{Codebook, Entry8x16};
 
 use symphonia_common::mpeg::audio::AudioObjectType;
 
@@ -26,8 +23,9 @@ use crate::aac::codebooks;
 use crate::aac::common::*;
 use crate::aac::dsp;
 
+use crate::aac::tables::{INTENSITY_SCF, NORMAL_SCF};
 use log::debug;
-use once_cell::race::OnceBox;
+use symphonia_common::mpeg::audio::POW43;
 
 mod gain;
 mod ltp;
@@ -42,52 +40,6 @@ const INTENSITY_HCB: u8 = 15;
 
 const INTENSITY_SCALE_MIN: i16 = -155;
 const NORMAL_SCALE_MIN: i16 = -100;
-
-/// The length of the `POW43` table.
-const POW43_TABLE_LEN: usize = 8192;
-
-/// Pre-computed table of y = x^(4/3).
-static POW43_TABLE: OnceBox<[f32; POW43_TABLE_LEN]> = OnceBox::new();
-
-/// Builds the `POW43_TABLE` on first use.
-fn init_pow43_table() -> Box<[f32; POW43_TABLE_LEN]> {
-    let table: Vec<f32> = (0..POW43_TABLE_LEN).map(|i| (i as f32).powf(4.0 / 3.0)).collect();
-    table.into_boxed_slice().try_into().expect("vec initialized to correct table length")
-}
-
-/// The length of the `NORMAL_SCF_TABLE` table.
-const NORMAL_SCF_TABLE_LEN: usize = 256;
-
-/// Pre-computed table of y = 2^(0.25 * (x - 156)) for decoding scale factors for normal bands.
-/// This table is indexed relative to -100, the minimum encoded scale factor value for normal
-/// bands. Therefore, an input of 0 corresponds to -100.
-static NORMAL_SCF_TABLE: OnceBox<[f32; NORMAL_SCF_TABLE_LEN]> = OnceBox::new();
-
-/// Builds the `NORMAL_SCF_TABLE` on first use.
-fn init_normal_scf_table() -> Box<[f32; NORMAL_SCF_TABLE_LEN]> {
-    let table: Vec<f32> = (0..NORMAL_SCF_TABLE_LEN)
-        .map(|i| 2.0f32.powf(0.25 * f32::from(i as i16 - 56 + NORMAL_SCALE_MIN)))
-        .collect();
-
-    table.into_boxed_slice().try_into().expect("vec initialized to correct table length")
-}
-
-/// The length of the `INTENSITY_SCF_TABLE` table.
-const INTENSITY_SCF_TABLE_LEN: usize = 256;
-
-/// Pre-computed table of y = 0.5^(0.25 * (x - 155)) for decoding scale factors for intensity
-/// coded bands. This table is indexed relative to -155, the minimum encoded scale factor value
-/// for intensity coded bands. Therefore, an input of 0 corresponds to -155.
-static INTENSITY_SCF_TABLE: OnceBox<[f32; INTENSITY_SCF_TABLE_LEN]> = OnceBox::new();
-
-/// Builds the `INTENSITY_SCF_TABLE` on first use.
-fn init_intensity_scf_table() -> Box<[f32; INTENSITY_SCF_TABLE_LEN]> {
-    let table: Vec<f32> = (0..INTENSITY_SCF_TABLE_LEN)
-        .map(|i| 0.5f32.powf(0.25 * f32::from(i as i16 + INTENSITY_SCALE_MIN)))
-        .collect();
-
-    table.into_boxed_slice().try_into().expect("vec initialized to correct table length")
-}
 
 #[derive(Clone)]
 pub struct IcsInfo {
@@ -105,7 +57,7 @@ pub struct IcsInfo {
 }
 
 impl IcsInfo {
-    fn new() -> Self {
+    const fn new() -> Self {
         Self {
             window_sequence: 0,
             prev_window_sequence: 0,
@@ -205,10 +157,7 @@ pub struct Ics {
     pulse: Option<pulse::Pulse>,
     tns: Option<tns::Tns>,
     gain: Option<gain::GainControl>,
-    sect_cb: [[u8; MAX_SFBS]; MAX_WINDOWS],
-    sect_len: [[usize; MAX_SFBS]; MAX_WINDOWS],
     sfb_cb: [[u8; MAX_SFBS]; MAX_WINDOWS],
-    num_sec: [usize; MAX_WINDOWS],
     pub scales: [[f32; MAX_SFBS]; MAX_WINDOWS],
     sbinfo: GASubbandInfo,
     pub coeffs: [f32; 1024],
@@ -216,22 +165,24 @@ pub struct Ics {
 }
 
 impl Ics {
-    pub fn new(sbinfo: GASubbandInfo) -> Self {
+    pub const fn new(sbinfo: GASubbandInfo) -> Self {
         Self {
             global_gain: 0,
             info: IcsInfo::new(),
             pulse: None,
             tns: None,
             gain: None,
-            sect_cb: [[0; MAX_SFBS]; MAX_WINDOWS],
-            sect_len: [[0; MAX_SFBS]; MAX_WINDOWS],
             sfb_cb: [[0; MAX_SFBS]; MAX_WINDOWS],
             scales: [[0.0; MAX_SFBS]; MAX_WINDOWS],
-            num_sec: [0; MAX_WINDOWS],
             sbinfo,
             coeffs: [0.0; 1024],
             delay: [0.0; 1024],
         }
+    }
+
+    pub fn set_bands(&mut self, bands: GASubbandInfo) {
+        self.sbinfo = bands;
+        self.reset();
     }
 
     pub fn reset(&mut self) {
@@ -244,43 +195,29 @@ impl Ics {
         let sect_esc_val = (1 << sect_bits) - 1;
 
         for g in 0..self.info.window_groups {
-            let mut k = 0;
-            let mut l = 0;
-
-            while k < self.info.max_sfb {
-                // `l` counts sections, not bands, and advances once per section. A crafted
-                // stream with many zero-length sections can push it past the section arrays
-                // even though `k` (the band index) stays below `max_sfb`, so bound it here.
-                validate!(l < MAX_SFBS);
-
-                self.sect_cb[g][l] = bs.read_bits_leq32(4)? as u8;
-                self.sect_len[g][l] = 0;
-
-                if self.sect_cb[g][l] == RESERVED_HCB {
+            let mut start = 0;
+            let mut sections = 0;
+            while start < self.info.max_sfb {
+                // Zero-length sections consume input without advancing the band index.
+                validate!(sections < MAX_SFBS);
+                sections += 1;
+                let book = bs.read_bits_leq32(4)? as u8;
+                if book == RESERVED_HCB {
                     return decode_error("aac: invalid band type");
                 }
 
+                let mut end = start;
                 loop {
-                    let sect_len_incr = bs.read_bits_leq32(sect_bits)? as usize;
-
-                    self.sect_len[g][l] += sect_len_incr;
-
-                    if sect_len_incr < sect_esc_val {
+                    let increment = bs.read_bits_leq32(sect_bits)? as usize;
+                    end += increment;
+                    validate!(end <= self.info.max_sfb);
+                    if increment < sect_esc_val {
                         break;
                     }
                 }
-
-                validate!(k + self.sect_len[g][l] <= self.info.max_sfb);
-
-                for sfb in k..k + self.sect_len[g][l] {
-                    self.sfb_cb[g][sfb] = self.sect_cb[g][l];
-                }
-
-                k += self.sect_len[g][l];
-                l += 1;
+                self.sfb_cb[g][start..end].fill(book);
+                start = end;
             }
-
-            self.num_sec[g] = l;
         }
         Ok(())
     }
@@ -321,26 +258,18 @@ impl Ics {
         let mut scf_noise = i16::from(self.global_gain) - 90 - NORMAL_SCALE_MIN;
         let mut scf_normal = i16::from(self.global_gain);
 
-        let scf_cb: &Codebook<Entry8x16> =
-            codebooks::SCALEFACTORS.get_or_init(codebooks::init_scalefactors);
-        let table_normal_scf: &[f32; NORMAL_SCF_TABLE_LEN] =
-            NORMAL_SCF_TABLE.get_or_init(init_normal_scf_table);
-
-        let table_intensity_scf: &[f32; 256] =
-            INTENSITY_SCF_TABLE.get_or_init(init_intensity_scf_table);
-
         for g in 0..self.info.window_groups {
             for sfb in 0..self.info.max_sfb {
                 self.scales[g][sfb] = if self.is_zero(g, sfb) {
                     0.0
                 }
                 else if self.is_intensity(g, sfb) {
-                    scf_intensity += i16::from(bs.read_codebook(scf_cb)?.0) - 60;
+                    scf_intensity += codebooks::SCALEFACTORS.read(bs)?.0 as i16 - 60;
 
                     // Valid range is -155 to 100. Value offset by 155 for lookup table indexing.
                     validate!((scf_intensity >= 0) && (scf_intensity < 256));
 
-                    table_intensity_scf[scf_intensity as usize]
+                    INTENSITY_SCF[scf_intensity as usize]
                 }
                 else if self.is_noise(g, sfb) {
                     if noise_pcm_flag {
@@ -348,21 +277,21 @@ impl Ics {
                         scf_noise += (bs.read_bits_leq32(9)? as i16) - 256;
                     }
                     else {
-                        scf_noise += i16::from(bs.read_codebook(scf_cb)?.0) - 60;
+                        scf_noise += codebooks::SCALEFACTORS.read(bs)?.0 as i16 - 60;
                     }
 
                     // Valid range is -100 to 155. Value offset by 100 for lookup table indexing.
                     validate!((scf_noise >= 0) && (scf_noise < 256));
 
-                    table_normal_scf[scf_noise as usize]
+                    NORMAL_SCF[scf_noise as usize]
                 }
                 else {
-                    scf_normal += i16::from(bs.read_codebook(scf_cb)?.0) - 60;
+                    scf_normal += codebooks::SCALEFACTORS.read(bs)?.0 as i16 - 60;
 
                     // Valid range is -100 to 155. Value offset by 100 for lookup table indexing.
                     validate!((scf_normal >= 0) && (scf_normal < 256));
 
-                    table_normal_scf[scf_normal as usize]
+                    NORMAL_SCF[scf_normal as usize]
                 }
             }
         }
@@ -399,72 +328,17 @@ impl Ics {
                         NOISE_HCB => decode_noise(lcg, scale, dst),
                         INTENSITY_HCB2 => (),
                         INTENSITY_HCB => (),
-                        1 => decode_quads_signed(
-                            bs,
-                            &codebooks::QUADS.get_or_init(codebooks::init_quads)[0],
-                            scale,
-                            dst,
-                        )?,
-                        2 => decode_quads_signed(
-                            bs,
-                            &codebooks::QUADS.get_or_init(codebooks::init_quads)[1],
-                            scale,
-                            dst,
-                        )?,
-                        3 => decode_quads_unsigned(
-                            bs,
-                            &codebooks::QUADS.get_or_init(codebooks::init_quads)[2],
-                            scale,
-                            dst,
-                        )?,
-                        4 => decode_quads_unsigned(
-                            bs,
-                            &codebooks::QUADS.get_or_init(codebooks::init_quads)[3],
-                            scale,
-                            dst,
-                        )?,
-                        5 => decode_pairs_signed(
-                            bs,
-                            &codebooks::PAIRS.get_or_init(codebooks::init_pairs)[0],
-                            scale,
-                            dst,
-                        )?,
-                        6 => decode_pairs_signed(
-                            bs,
-                            &codebooks::PAIRS.get_or_init(codebooks::init_pairs)[1],
-                            scale,
-                            dst,
-                        )?,
-                        7 => decode_pairs_unsigned(
-                            bs,
-                            &codebooks::PAIRS.get_or_init(codebooks::init_pairs)[2],
-                            scale,
-                            dst,
-                        )?,
-                        8 => decode_pairs_unsigned(
-                            bs,
-                            &codebooks::PAIRS.get_or_init(codebooks::init_pairs)[3],
-                            scale,
-                            dst,
-                        )?,
-                        9 => decode_pairs_unsigned(
-                            bs,
-                            &codebooks::PAIRS.get_or_init(codebooks::init_pairs)[4],
-                            scale,
-                            dst,
-                        )?,
-                        10 => decode_pairs_unsigned(
-                            bs,
-                            &codebooks::PAIRS.get_or_init(codebooks::init_pairs)[5],
-                            scale,
-                            dst,
-                        )?,
-                        11 => decode_pairs_unsigned_escape(
-                            bs,
-                            codebooks::ESC.get_or_init(codebooks::init_esc),
-                            scale,
-                            dst,
-                        )?,
+                        1 => decode_quads_signed(bs, &codebooks::QUADS[0], scale, dst)?,
+                        2 => decode_quads_signed(bs, &codebooks::QUADS[1], scale, dst)?,
+                        3 => decode_quads_unsigned(bs, &codebooks::QUADS[2], scale, dst)?,
+                        4 => decode_quads_unsigned(bs, &codebooks::QUADS[3], scale, dst)?,
+                        5 => decode_pairs_signed(bs, &codebooks::PAIRS[0], scale, dst)?,
+                        6 => decode_pairs_signed(bs, &codebooks::PAIRS[1], scale, dst)?,
+                        7 => decode_pairs_unsigned(bs, &codebooks::PAIRS[2], scale, dst)?,
+                        8 => decode_pairs_unsigned(bs, &codebooks::PAIRS[3], scale, dst)?,
+                        9 => decode_pairs_unsigned(bs, &codebooks::PAIRS[4], scale, dst)?,
+                        10 => decode_pairs_unsigned(bs, &codebooks::PAIRS[5], scale, dst)?,
+                        11 => decode_pairs_unsigned_escape(bs, &codebooks::ESC, scale, dst)?,
                         _ => unreachable!(),
                     }
                 }
@@ -543,7 +417,7 @@ fn decode_noise(lcg: &mut Lcg, sf: f32, dst: &mut [f32]) {
         energy += *spec * *spec;
     }
 
-    let scale = sf / energy.sqrt();
+    let scale = sf / Float::sqrt(energy);
 
     for spec in dst.iter_mut() {
         *spec *= scale;
@@ -640,21 +514,20 @@ fn decode_pairs_unsigned<B: ReadBitsLtr>(
 
 fn decode_pairs_unsigned_escape<B: ReadBitsLtr>(
     bs: &mut B,
-    cb: &codebooks::EscapeCodebook,
+    cb: &HuffmanCodebook<'_>,
     scale: f32,
     dst: &mut [f32],
 ) -> Result<()> {
-    let iquant: &[f32; POW43_TABLE_LEN] = POW43_TABLE.get_or_init(init_pow43_table);
-
     for out in dst.chunks_exact_mut(2) {
-        let (a, b) = cb.read_quant(bs)?;
+        let (symbol, _) = cb.read(bs)?;
+        let (a, b) = (symbol / 17, symbol % 17);
 
         // Read the signs of the dequantized samples.
         let sign_x = if a != 0 { decode_sign(bs.read_bit()?) } else { 1.0 };
         let sign_y = if b != 0 { decode_sign(bs.read_bit()?) } else { 1.0 };
 
-        let x = iquant[if a == 16 { read_escape(bs)? } else { a } as usize];
-        let y = iquant[if b == 16 { read_escape(bs)? } else { b } as usize];
+        let x = POW43[if a == 16 { read_escape(bs)? } else { a } as usize];
+        let y = POW43[if b == 16 { read_escape(bs)? } else { b } as usize];
 
         out[0] = sign_x * x * scale;
         out[1] = sign_y * y * scale;

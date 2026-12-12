@@ -5,12 +5,15 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-use symphonia_core::audio::{AudioSpec, Channels, Position, layouts};
+use symphonia_core::audio::{AudioSpec, layouts};
+#[cfg(feature = "alloc")]
+use symphonia_core::audio::{Channels, Position};
 use symphonia_core::codecs::audio::AudioCodecId;
 use symphonia_core::codecs::audio::well_known::{CODEC_ID_MP1, CODEC_ID_MP2, CODEC_ID_MP3};
 use symphonia_core::errors::Result;
 
 use symphonia_core::io::BufReader;
+#[cfg(feature = "alloc")]
 use symphonia_core::units::Duration;
 
 use crate::header::MPEG_HEADER_LEN;
@@ -73,6 +76,7 @@ impl ChannelMode {
 
     /// Gets the the channel map.
     #[inline(always)]
+    #[cfg(feature = "alloc")]
     pub fn channels(&self) -> Channels {
         let positions = match self {
             ChannelMode::Mono => Position::FRONT_LEFT,
@@ -99,8 +103,10 @@ pub enum Emphasis {
 pub struct FrameHeader {
     pub version: MpegVersion,
     pub layer: MpegLayer,
+    #[cfg_attr(not(feature = "mp2"), allow(dead_code))]
     pub bitrate: u32,
     pub sample_rate: u32,
+    #[cfg_attr(not(feature = "mp3"), allow(dead_code))]
     pub sample_rate_idx: usize,
     pub channel_mode: ChannelMode,
     #[allow(dead_code)]
@@ -119,6 +125,7 @@ pub struct FrameHeader {
 impl FrameHeader {
     /// Returns true if this a MPEG1 frame, false otherwise.
     #[inline(always)]
+    #[cfg(any(feature = "alloc", feature = "mp2", feature = "mp3"))]
     pub fn is_mpeg1(&self) -> bool {
         self.version == MpegVersion::Mpeg1
     }
@@ -164,6 +171,7 @@ impl FrameHeader {
     ///
     /// This is effectively the same as `num_frames`, but as a `Duration`.
     #[inline(always)]
+    #[cfg(feature = "alloc")]
     pub fn duration(&self) -> Duration {
         Duration::from(self.num_frames())
     }

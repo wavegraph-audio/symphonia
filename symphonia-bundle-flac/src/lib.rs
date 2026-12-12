@@ -15,14 +15,23 @@
 #![allow(clippy::manual_range_contains)]
 #![cfg_attr(not(feature = "std"), no_std)]
 
+#[cfg(feature = "alloc")]
 #[macro_use]
 extern crate alloc;
 
 mod decoder;
+#[cfg(feature = "alloc")]
 mod demuxer;
 mod frame;
+mod packet_reader;
+#[cfg(feature = "alloc")]
 mod parser;
 mod validate;
 
+#[cfg(feature = "alloc")]
 pub use decoder::FlacDecoder;
+pub use decoder::FlacFrameDecoder;
+#[cfg(feature = "alloc")]
 pub use demuxer::FlacReader;
+pub use packet_reader::FlacPacketReader;
+pub use symphonia_common::xiph::audio::flac::StreamInfo as FlacStreamInfo;

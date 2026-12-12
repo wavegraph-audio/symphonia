@@ -7,16 +7,24 @@
 
 //! Audio decoder specific support.
 
+#[cfg(feature = "alloc")]
 use alloc::boxed::Box;
 
 use core::fmt;
 
+#[cfg(feature = "alloc")]
 use crate::audio::sample::SampleFormat;
+use crate::audio::{AudioSpec, PlanarAudioOutput, sample::Sample};
+#[cfg(feature = "alloc")]
 use crate::audio::{Channels, GenericAudioBufferRef};
+#[cfg(feature = "alloc")]
 use crate::codecs::{CodecInfo, CodecProfile};
 use crate::common::FourCc;
 use crate::errors::Result;
-use crate::packet::{Packet, PacketRef};
+#[cfg(feature = "alloc")]
+use crate::packet::Packet;
+use crate::packet::PacketRef;
+use core::ops::Range;
 
 /// An `AudioCodecId` is a unique identifier used to identify a specific audio codec.
 ///
@@ -77,6 +85,7 @@ pub enum VerificationCheck {
 
 /// Codec parameters for audio codecs.
 #[derive(Clone, Debug, Default)]
+#[cfg(feature = "alloc")]
 pub struct AudioCodecParameters {
     /// The codec ID.
     pub codec: AudioCodecId,
@@ -113,6 +122,7 @@ pub struct AudioCodecParameters {
     pub extra_data: Option<Box<[u8]>>,
 }
 
+#[cfg(feature = "alloc")]
 impl AudioCodecParameters {
     pub fn new() -> AudioCodecParameters {
         AudioCodecParameters {
@@ -224,17 +234,20 @@ pub struct AudioDecoderOptions {
 
 impl Default for AudioDecoderOptions {
     fn default() -> Self {
-        Self { gapless: true, verify: false }
+        Self::DEFAULT
     }
 }
 
 impl AudioDecoderOptions {
+    /// Default options for statically initialized decoders.
+    pub const DEFAULT: Self = Self { gapless: true, verify: false };
+
     /// Enable or disable support for gapless playback.
     ///
     /// When enabled, the decoder will trim any delay or padding frames.
     ///
     /// Default: `true`.
-    pub fn gapless(mut self, enable: bool) -> Self {
+    pub const fn gapless(mut self, enable: bool) -> Self {
         self.gapless = enable;
         self
     }
@@ -242,14 +255,38 @@ impl AudioDecoderOptions {
     /// Enable or disable decoded audio verification if the decoder supports it.
     ///
     /// Default: `false`.
-    pub fn verify(mut self, verify: bool) -> Self {
+    pub const fn verify(mut self, verify: bool) -> Self {
         self.verify = verify;
         self
     }
 }
 
+/// Decodes borrowed packets into caller-provided planar sample storage.
+///
+/// Each decoder defines the packet framing and the number of frames required per plane.
+/// The returned range selects valid samples from every output plane, including any packet
+/// trimming. Keep the decoder between packets to preserve codec history.
+pub trait AudioFrameDecoder {
+    /// Native PCM sample type written to the output.
+    type Sample: Sample;
+
+    /// Clear codec history after a discontinuity within the same stream.
+    fn reset(&mut self);
+
+    /// Signal specification, once established.
+    fn spec(&self) -> Option<&AudioSpec>;
+
+    /// Decode one packet. A caller can retry an output capacity error with larger planes.
+    fn decode_into<O: PlanarAudioOutput<Self::Sample> + ?Sized>(
+        &mut self,
+        packet: &PacketRef<'_>,
+        output: &mut O,
+    ) -> Result<Range<usize>>;
+}
+
 /// An `AudioDecoder` implements an audio codec's decode algorithm. It consumes `Packet`s and
 /// produces buffers of PCM audio.
+#[cfg(feature = "alloc")]
 pub trait AudioDecoder: Send + Sync {
     /// Reset the decoder.
     ///

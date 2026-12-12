@@ -7,8 +7,6 @@
 
 use core::fmt;
 
-use alloc::boxed::Box;
-
 use symphonia_core::errors::{Error, Result, decode_error};
 use symphonia_core::io::{
     BitReaderLtr, BufReader, IoError, ReadBitsLtr, ReadBytes, is_other_error,
@@ -20,6 +18,9 @@ mod common;
 mod hybrid_synthesis;
 mod requantize;
 mod stereo;
+mod tables {
+    include!(concat!(env!("OUT_DIR"), "/coefficients.rs"));
+}
 
 use crate::{common::*, synthesis};
 
@@ -33,41 +34,41 @@ fn is_other_io_error(err: &IoError) -> bool {
     is_other_error(err)
 }
 
-/// `BitResevoir` implements the bit resevoir mechanism for main_data. Since frames have a
+/// `BitReservoir` implements the bit reservoir mechanism for main_data. Since frames have a
 /// deterministic length based on the bit-rate, low-complexity portions of the audio may not need
-/// every byte allocated to the frame. The bit resevoir mechanism allows these unused portions of
+/// every byte allocated to the frame. The bit reservoir mechanism allows these unused portions of
 /// frames to be used by future frames.
-pub struct BitResevoir {
-    buf: Box<[u8]>,
+pub struct BitReservoir {
+    buf: [u8; 2048],
     len: usize,
     consumed: usize,
 }
 
-impl BitResevoir {
-    pub fn new() -> Self {
-        BitResevoir { buf: vec![0u8; 2048].into_boxed_slice(), len: 0, consumed: 0 }
+impl BitReservoir {
+    pub const fn new() -> Self {
+        BitReservoir { buf: [0; 2048], len: 0, consumed: 0 }
     }
 
     pub fn fill(&mut self, pkt_main_data: &[u8], main_data_begin: usize) -> Result<u32> {
         let main_data_len = pkt_main_data.len();
 
         // The value `main_data_begin` indicates the number of bytes from the previous frame(s) to
-        // reuse. It must always be less than or equal to maximum amount of bytes the resevoir can
-        // hold taking into account the additional data being added to the resevoir.
+        // reuse. It must always be less than or equal to maximum amount of bytes the reservoir can
+        // hold taking into account the additional data being added to the reservoir.
         let main_data_end = main_data_begin + main_data_len;
 
         if main_data_end > self.buf.len() {
-            return decode_error("mpa: invalid main_data length, will exceed resevoir buffer");
+            return decode_error("mpa: invalid main_data length, will exceed reservoir buffer");
         }
 
         let unread = self.len - self.consumed;
 
-        // If the offset is less-than or equal to the amount of unread data in the resevoir, shift
-        // the re-used bytes to the beginning of the resevoir, then copy the main data of the
-        // current packet into the resevoir.
+        // If the offset is less-than or equal to the amount of unread data in the reservoir, shift
+        // the re-used bytes to the beginning of the reservoir, then copy the main data of the
+        // current packet into the reservoir.
         let underflow = if main_data_begin <= unread {
             // Shift all the re-used bytes as indicated by main_data_begin to the front of the
-            // resevoir.
+            // reservoir.
             self.buf.copy_within(self.len - main_data_begin..self.len, 0);
 
             // Copy the new main data from the packet buffer after the re-used bytes.
@@ -77,14 +78,14 @@ impl BitResevoir {
             0
         }
         else {
-            // Shift all the unread bytes to the front of the resevoir. Since this is an underflow
+            // Shift all the unread bytes to the front of the reservoir. Since this is an underflow
             // condition, all unread bytes will be unconditionally reused.
             self.buf.copy_within(self.len - unread..self.len, 0);
 
-            // If the offset is greater than the amount of data in the resevoir, then the stream is
+            // If the offset is greater than the amount of data in the reservoir, then the stream is
             // malformed. This can occur if the decoder is starting in the middle of a stream. This
             // is particularly common with online radio streams. In this case, copy the main data
-            // of the current packet into the resevoir, then return the number of bytes that are
+            // of the current packet into the reservoir, then return the number of bytes that are
             // missing.
             self.buf[unread..unread + main_data_len].copy_from_slice(pkt_main_data);
             self.len = unread + main_data_len;
@@ -119,7 +120,7 @@ impl BitResevoir {
 /// `FrameData` contains the side_info and main_data portions of a MPEG audio frame.
 #[derive(Default, Debug)]
 struct FrameData {
-    /// The byte offset into the bit resevoir indicating the location of the first bit of main_data.
+    /// The byte offset into the bit reservoir indicating the location of the first bit of main_data.
     /// If 0, main_data begins after the side_info of this frame.
     main_data_begin: u16,
     /// Scale factor selector information, per channel. Each channel has 4 groups of bands that may
@@ -264,17 +265,26 @@ pub struct Layer3 {
     pub samples: [[[f32; 576]; 2]; 2],
     pub overlap: [[[f32; 18]; 32]; 2],
     pub synthesis: [synthesis::SynthesisState; 2],
-    pub resevoir: BitResevoir,
+    pub reservoir: BitReservoir,
 }
 
 impl Layer3 {
-    pub fn new() -> Self {
+    pub const fn new() -> Self {
         Self {
             samples: [[[0f32; 576]; 2]; 2],
             overlap: [[[0f32; 18]; 32]; 2],
-            synthesis: Default::default(),
-            resevoir: BitResevoir::new(),
+            synthesis: [const { synthesis::SynthesisState::new() }; 2],
+            reservoir: BitReservoir::new(),
         }
+    }
+
+    pub fn reset(&mut self) {
+        for state in &mut self.synthesis {
+            state.reset();
+        }
+        self.overlap.fill([[0.0; 18]; 32]);
+        self.samples.fill([[0.0; 576]; 2]);
+        self.reservoir.clear();
     }
 
     /// Reads the main_data portion of a MPEG audio frame from a `BitStream` into `FrameData`.
@@ -284,13 +294,13 @@ impl Layer3 {
         underflow_bits: u32,
         frame_data: &mut FrameData,
     ) -> Result<usize> {
-        let main_data = self.resevoir.bytes_ref();
+        let main_data = self.reservoir.bytes_ref();
         let mut part2_3_begin = 0;
         let mut part2_3_skipped = 0;
 
         for gr in 0..header.n_granules() {
-            // If the resevoir underflowed (i.e., main_data_begin references bits not present in the
-            // resevoir) then skip the granule(s) the missing bits would belong to.
+            // If the reservoir underflowed (i.e., main_data_begin references bits not present in the
+            // reservoir) then skip the granule(s) the missing bits would belong to.
             if part2_3_skipped < underflow_bits {
                 // Zero the samples in the granule channel(s) and sum the part2/3 bits that were
                 // skipped.
@@ -404,25 +414,25 @@ impl Layer for Layer3 {
                 // A failure in reading this packet will cause a discontinuity in the codec
                 // bitstream. Therefore, clear the bit reservoir since it will not be valid for the
                 // next packet.
-                self.resevoir.clear();
+                self.reservoir.clear();
                 return Err(e);
             }
         };
 
-        // Buffer main data into the bit resevoir.
+        // Buffer main data into the bit reservoir.
         let underflow =
-            self.resevoir.fill(&buf[side_info_len..], frame_data.main_data_begin as usize)?;
+            self.reservoir.fill(&buf[side_info_len..], frame_data.main_data_begin as usize)?;
 
         // Read the main data (scale factors and spectral samples).
         match self.read_main_data(header, 8 * underflow, &mut frame_data) {
             Ok(len) => {
-                // Consume the bytes of main data read from the resevoir.
-                self.resevoir.consume(len);
+                // Consume the bytes of main data read from the reservoir.
+                self.reservoir.consume(len);
             }
             Err(e) => {
                 // The bit reservoir was likely filled with invalid data. Clear it for the next
                 // packet.
-                self.resevoir.clear();
+                self.reservoir.clear();
                 return Err(e);
             }
         }

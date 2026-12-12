@@ -5,6 +5,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+#[cfg(feature = "alloc")]
 use alloc::vec::Vec;
 use core::cmp::min;
 use core::convert::TryInto;
@@ -12,9 +13,10 @@ use core::convert::TryInto;
 use symphonia_core::errors::{Error, Result, decode_error};
 use symphonia_core::io::{BitReaderRtl, ReadBitsRtl, is_end_of_bitstream};
 
-use super::DspChannel;
+#[cfg(feature = "alloc")]
 use super::codebook::VorbisCodebook;
 use super::common::*;
+use super::dsp::DspChannel;
 
 #[derive(Debug, Default)]
 struct ResidueVqClass {
@@ -31,7 +33,7 @@ impl ResidueVqClass {
 }
 
 #[derive(Debug)]
-struct ResidueSetup {
+pub(super) struct ResidueSetup {
     /// The residue format.
     residue_type: u16,
     /// The residue's starting offset.
@@ -45,12 +47,13 @@ struct ResidueSetup {
     /// Codebook for reading partition classifications.
     residue_classbook: u8,
     /// Codebooks for each partition classification.
-    residue_vq_class: Vec<ResidueVqClass>,
+    residue_vq_class: [ResidueVqClass; 64],
     /// The maximum pass.
     residue_max_pass: usize,
 }
 
 #[derive(Debug)]
+#[cfg(feature = "alloc")]
 pub struct Residue {
     setup: ResidueSetup,
     /// Classifications vector.
@@ -59,21 +62,46 @@ pub struct Residue {
     type2_buf: Vec<f32>,
 }
 
+#[cfg(feature = "alloc")]
 impl Residue {
     pub fn try_read(
         bs: &mut BitReaderRtl<'_>,
         residue_type: u16,
         max_codebook: u8,
     ) -> Result<Self> {
-        let setup = Self::read_setup(bs, residue_type, max_codebook)?;
+        let setup = ResidueSetup::read(bs, residue_type, usize::from(max_codebook))?;
 
         Ok(Residue { setup, part_classes: Default::default(), type2_buf: Default::default() })
     }
 
-    fn read_setup(
+    pub fn read_residue(
+        &mut self,
+        bs: &mut BitReaderRtl<'_>,
+        bs_exp: u8,
+        codebooks: &[VorbisCodebook],
+        residue_channels: &BitSet256,
+        channels: &mut [DspChannel<Vec<f32>>],
+    ) -> Result<()> {
+        let (classes, interleave) = self.setup.scratch_len(bs_exp, residue_channels.count());
+        self.part_classes.resize(classes, 0);
+        self.type2_buf.resize(interleave, 0.0);
+        self.setup.decode(
+            bs,
+            bs_exp,
+            codebooks,
+            residue_channels,
+            channels,
+            &mut self.part_classes,
+            &mut self.type2_buf,
+        )
+    }
+}
+
+impl ResidueSetup {
+    pub(super) fn read(
         bs: &mut BitReaderRtl<'_>,
         residue_type: u16,
-        max_codebook: u8,
+        max_codebook: usize,
     ) -> Result<ResidueSetup> {
         let residue_begin = bs.read_bits_leq32(24)?;
         let residue_end = bs.read_bits_leq32(24)?;
@@ -81,7 +109,7 @@ impl Residue {
         let residue_classifications = bs.read_bits_leq32(6)? as u8 + 1;
         let residue_classbook = bs.read_bits_leq32(8)? as u8;
 
-        if residue_classbook >= max_codebook {
+        if usize::from(residue_classbook) >= max_codebook {
             return decode_error("vorbis: invalid codebook for residue classbook");
         }
 
@@ -89,21 +117,22 @@ impl Residue {
             return decode_error("vorbis: invalid residue begin and end");
         }
 
-        let mut residue_vq_books = Vec::<ResidueVqClass>::new();
+        let mut residue_vq_books: [ResidueVqClass; 64] =
+            core::array::from_fn(|_| Default::default());
 
-        for _ in 0..residue_classifications {
+        for class in &mut residue_vq_books[..usize::from(residue_classifications)] {
             let low_bits = bs.read_bits_leq32(3)? as u8;
 
             let high_bits = if bs.read_bool()? { bs.read_bits_leq32(5)? as u8 } else { 0 };
 
             let is_used = (high_bits << 3) | low_bits;
 
-            residue_vq_books.push(ResidueVqClass { is_used, books: [0; 8] });
+            class.is_used = is_used;
         }
 
         let mut residue_max_pass = 0;
 
-        for vq_books in &mut residue_vq_books {
+        for vq_books in &mut residue_vq_books[..usize::from(residue_classifications)] {
             // For each set of residue codebooks, if the codebook is used, read the codebook
             // number.
             for (j, book) in vq_books.books.iter_mut().enumerate() {
@@ -116,7 +145,7 @@ impl Residue {
 
                     // The codebook number cannot be 0 or exceed the number of codebooks in this
                     // stream.
-                    if *book == 0 || *book >= max_codebook {
+                    if *book == 0 || usize::from(*book) >= max_codebook {
                         return decode_error("vorbis: invalid codebook for residue");
                     }
 
@@ -139,13 +168,56 @@ impl Residue {
         Ok(residue)
     }
 
+    fn scratch_len(&self, bs_exp: u8, count: usize) -> (usize, usize) {
+        let per_channel = (1 << bs_exp) / 2;
+        let interleave = if self.residue_type == 2 { per_channel * count } else { 0 };
+        let bins = if self.residue_type == 2 { interleave } else { per_channel };
+        let range = bins.min(self.residue_end as usize) - bins.min(self.residue_begin as usize);
+        let partitions = range / self.residue_partition_size as usize;
+        (if self.residue_type == 2 { partitions } else { partitions * count }, interleave)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn decode(
+        &self,
+        bs: &mut BitReaderRtl<'_>,
+        bs_exp: u8,
+        codebooks: &(impl Books + ?Sized),
+        residue_channels: &BitSet256,
+        channels: &mut [DspChannel<impl core::ops::DerefMut<Target = [f32]>>],
+        classes: &mut [u8],
+        interleave: &mut [f32],
+    ) -> Result<()> {
+        let count = residue_channels.count();
+        if count == 0 {
+            return Ok(());
+        }
+        let (class_len, buf_len) = self.scratch_len(bs_exp, count);
+        let part_classes = classes
+            .get_mut(..class_len)
+            .ok_or(Error::LimitError("vorbis: residue classifications"))?;
+        let type2_buf = interleave
+            .get_mut(..buf_len)
+            .ok_or(Error::LimitError("vorbis: residue interleave buffer"))?;
+        let mut residue = ResidueBuffers { setup: self, part_classes, type2_buf };
+        residue.read_residue(bs, bs_exp, codebooks, residue_channels, channels)
+    }
+}
+
+struct ResidueBuffers<'a> {
+    setup: &'a ResidueSetup,
+    part_classes: &'a mut [u8],
+    type2_buf: &'a mut [f32],
+}
+
+impl ResidueBuffers<'_> {
     pub fn read_residue(
         &mut self,
         bs: &mut BitReaderRtl<'_>,
         bs_exp: u8,
-        codebooks: &[VorbisCodebook],
+        codebooks: &(impl Books + ?Sized),
         residue_channels: &BitSet256,
-        channels: &mut [DspChannel],
+        channels: &mut [DspChannel<impl core::ops::DerefMut<Target = [f32]>>],
     ) -> Result<()> {
         let result = if self.setup.residue_type == 2 {
             self.read_residue_inner_type_2(bs, bs_exp, codebooks, residue_channels, channels)
@@ -173,7 +245,11 @@ impl Residue {
     }
 
     /// Deinterleave samples from the type 2 format buffer into channel buffers.
-    fn deinterleave_2(&mut self, residue_channels: &BitSet256, channels: &mut [DspChannel]) {
+    fn deinterleave_2(
+        &mut self,
+        residue_channels: &BitSet256,
+        channels: &mut [DspChannel<impl core::ops::DerefMut<Target = [f32]>>],
+    ) {
         match residue_channels.count() {
             2 => {
                 // Two channel deinterleave.
@@ -185,9 +261,9 @@ impl Residue {
                     let ch1 = iter.next().expect("residue_channels.count() == 2");
 
                     // Get references to the channels.
-                    let (a, b) = channels.split_at_mut(ch0).1.split_at_mut(ch1);
+                    let (a, b) = channels.split_at_mut(ch1);
 
-                    (&mut a[0], &mut b[0])
+                    (&mut a[ch0], &mut b[0])
                 };
 
                 // Deinterleave.
@@ -220,11 +296,11 @@ impl Residue {
         &mut self,
         bs: &mut BitReaderRtl<'_>,
         bs_exp: u8,
-        codebooks: &[VorbisCodebook],
+        codebooks: &(impl Books + ?Sized),
         residue_channels: &BitSet256,
-        channels: &mut [DspChannel],
+        channels: &mut [DspChannel<impl core::ops::DerefMut<Target = [f32]>>],
     ) -> Result<()> {
-        let class_book = &codebooks[self.setup.residue_classbook as usize];
+        let class_book = codebooks.book(self.setup.residue_classbook as usize);
 
         // The actual length of the entire residue vector for a channel (formats 0 and 1), or all
         // interleaved channels (format 2).
@@ -244,10 +320,10 @@ impl Residue {
         let parts_to_read = residue_len / self.setup.residue_partition_size as usize;
 
         // Reserve partition classification space.
-        self.prepare_partition_classes(parts_to_read);
+        debug_assert!(self.part_classes.len() >= parts_to_read);
 
         // Reserve the type 2 interleave buffer storage, and zero all samples.
-        self.prepare_type_2_format_buffer(full_residue_len);
+        self.type2_buf[..full_residue_len].fill(0.0);
 
         // If all channels are marked do-not-decode then exit immediately.
         let has_channel_to_decode =
@@ -267,7 +343,7 @@ impl Residue {
                 // The class assignments for each partition in the classword group are only
                 // encoded in the first pass.
                 if pass == 0 {
-                    let code = class_book.read_scalar(bs)?;
+                    let code = class_book.scalar(bs)?;
 
                     decode_classes(
                         code,
@@ -286,14 +362,14 @@ impl Residue {
                     let vq_class = &self.setup.residue_vq_class[self.part_classes[part] as usize];
 
                     if vq_class.is_used(pass) {
-                        let vq_book = &codebooks[vq_class.books[pass] as usize];
+                        let vq_book = codebooks.book(vq_class.books[pass] as usize);
 
                         let part_start = limit_residue_begin + part_size * part;
 
                         // Residue type 2 is implemented in term of type 1.
                         read_residue_partition_format1(
                             bs,
-                            vq_book,
+                            &vq_book,
                             &mut self.type2_buf[part_start..part_start + part_size],
                         )?;
                     }
@@ -310,11 +386,11 @@ impl Residue {
         &mut self,
         bs: &mut BitReaderRtl<'_>,
         bs_exp: u8,
-        codebooks: &[VorbisCodebook],
+        codebooks: &(impl Books + ?Sized),
         residue_channels: &BitSet256,
-        channels: &mut [DspChannel],
+        channels: &mut [DspChannel<impl core::ops::DerefMut<Target = [f32]>>],
     ) -> Result<()> {
-        let class_book = &codebooks[self.setup.residue_classbook as usize];
+        let class_book = codebooks.book(self.setup.residue_classbook as usize);
 
         // The actual length of the entire residue vector for a channel (formats 0 and 1), or all
         // interleaved channels (format 2).
@@ -334,7 +410,7 @@ impl Residue {
         let parts_to_read = residue_len / self.setup.residue_partition_size as usize;
 
         // Reserve partition classification space.
-        self.prepare_partition_classes(parts_to_read * residue_channels.count());
+        debug_assert!(self.part_classes.len() >= parts_to_read * residue_channels.count());
 
         let mut has_channel_to_decode = false;
 
@@ -370,7 +446,7 @@ impl Residue {
                             continue;
                         }
 
-                        let code = class_book.read_scalar(bs)?;
+                        let code = class_book.scalar(bs)?;
 
                         decode_classes(
                             code,
@@ -401,19 +477,19 @@ impl Residue {
                         let vq_class = &self.setup.residue_vq_class[class_idx];
 
                         if vq_class.is_used(pass) {
-                            let vq_book = &codebooks[vq_class.books[pass] as usize];
+                            let vq_book = codebooks.book(vq_class.books[pass] as usize);
 
                             let part_start = limit_residue_begin + part_size * part;
 
                             match self.setup.residue_type {
                                 0 => read_residue_partition_format0(
                                     bs,
-                                    vq_book,
+                                    &vq_book,
                                     &mut channel.residue[part_start..part_start + part_size],
                                 ),
                                 1 => read_residue_partition_format1(
                                     bs,
-                                    vq_book,
+                                    &vq_book,
                                     &mut channel.residue[part_start..part_start + part_size],
                                 ),
                                 _ => unreachable!(),
@@ -427,24 +503,6 @@ impl Residue {
         }
 
         Ok(())
-    }
-
-    /// Ensures enough storage for `len` partition classes.
-    #[inline]
-    fn prepare_partition_classes(&mut self, len: usize) {
-        if self.part_classes.len() < len {
-            self.part_classes.resize(len, Default::default());
-        }
-    }
-
-    /// Ensures the interleave buffer for type 2 residues can accomodate `len` samples, and that the
-    /// buffer is zeroed.
-    #[inline]
-    fn prepare_type_2_format_buffer(&mut self, len: usize) {
-        if self.type2_buf.len() < len {
-            self.type2_buf.resize(len, Default::default());
-        }
-        self.type2_buf[..len].fill(0.0);
     }
 }
 
@@ -478,13 +536,14 @@ fn decode_classes(mut val: u32, parts_per_classword: u16, classifications: u32, 
 
 fn read_residue_partition_format0(
     bs: &mut BitReaderRtl<'_>,
-    codebook: &VorbisCodebook,
+    codebook: &impl Book,
     out: &mut [f32],
 ) -> Result<()> {
     let step = out.len() / codebook.dimensions() as usize;
 
     for i in 0..step {
-        let vq = codebook.read_vq(bs)?;
+        let mut scratch = [0.0; 32];
+        let vq = codebook.vector(bs, &mut scratch)?;
 
         for (o, &v) in out[i..].iter_mut().step_by(step).zip(vq) {
             *o += v;
@@ -497,7 +556,7 @@ fn read_residue_partition_format0(
 #[inline(always)]
 fn read_residue_partition_format1(
     bs: &mut BitReaderRtl<'_>,
-    codebook: &VorbisCodebook,
+    codebook: &impl Book,
     out: &mut [f32],
 ) -> Result<()> {
     let dim = codebook.dimensions() as usize;
@@ -507,7 +566,8 @@ fn read_residue_partition_format1(
     match dim {
         2 => {
             for out in out.chunks_exact_mut(2) {
-                let vq = codebook.read_vq(bs)?;
+                let mut scratch = [0.0; 32];
+                let vq = codebook.vector(bs, &mut scratch)?;
 
                 // Amortize the cost of the bounds check.
                 let v: [f32; 2] = vq.try_into().expect("vq has exactly dim=2 elements");
@@ -518,7 +578,8 @@ fn read_residue_partition_format1(
         }
         4 => {
             for out in out.chunks_exact_mut(4) {
-                let vq = codebook.read_vq(bs)?;
+                let mut scratch = [0.0; 32];
+                let vq = codebook.vector(bs, &mut scratch)?;
 
                 let v: [f32; 4] = vq.try_into().expect("vq has exactly dim=4 elements");
 
@@ -530,7 +591,8 @@ fn read_residue_partition_format1(
         }
         _ => {
             for out in out.chunks_exact_mut(dim) {
-                let vq = codebook.read_vq(bs)?;
+                let mut scratch = [0.0; 32];
+                let vq = codebook.vector(bs, &mut scratch)?;
 
                 for (o, &v) in out.iter_mut().zip(vq) {
                     *o += v;

@@ -5,6 +5,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+#[cfg(feature = "alloc")]
 use alloc::boxed::Box;
 
 use super::{IoResult, ReadBytes};
@@ -112,12 +113,14 @@ impl<B: ReadBytes, M: Monitor> ReadBytes for MonitorStream<B, M> {
         Ok(())
     }
 
+    #[cfg(feature = "alloc")]
     fn read_boxed_slice(&mut self, len: usize) -> IoResult<Box<[u8]>> {
         let data = self.inner.read_boxed_slice(len)?;
         self.monitor.process_buf_bytes(&data);
         Ok(data)
     }
 
+    #[cfg(feature = "alloc")]
     fn read_boxed_slice_exact(&mut self, len: usize) -> IoResult<Box<[u8]>> {
         let data = self.inner.read_boxed_slice_exact(len)?;
         self.monitor.process_buf_bytes(&data);

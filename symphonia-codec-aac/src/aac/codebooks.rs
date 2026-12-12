@@ -5,15 +5,9 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-use alloc::{boxed::Box, vec::Vec};
+use symphonia_core::io::{HuffmanCodebook, HuffmanTree, IoResult, ReadBitsLtr};
 
-#[cfg(not(feature = "std"))]
-use num_traits::float::Float;
-
-use once_cell::race::OnceBox;
-
-use symphonia_core::io::vlc::*;
-use symphonia_core::io::{IoResult, ReadBitsLtr};
+use symphonia_common::mpeg::audio::POW43;
 
 #[rustfmt::skip]
 const SPECTRUM_CODEBOOK1_LENS: [u8; 81] = [
@@ -467,218 +461,92 @@ static AAC_QUADS: [(u8, u8, u8, u8); 81] = [
     (2, 2, 2, 2),
 ];
 
-struct VlcTable {
-    codes: &'static [u32],
-    lens: &'static [u8],
+const fn indices<const N: usize>() -> [u16; N] {
+    let mut values = [0; N];
+    let mut i = 0;
+    while i < N {
+        values[i] = i as u16;
+        i += 1;
+    }
+    values
 }
 
-static SPECTRUM_TABLES: [VlcTable; 11] = [
-    VlcTable { codes: &SPECTRUM_CODEBOOK1_CODES, lens: &SPECTRUM_CODEBOOK1_LENS },
-    VlcTable { codes: &SPECTRUM_CODEBOOK2_CODES, lens: &SPECTRUM_CODEBOOK2_LENS },
-    VlcTable { codes: &SPECTRUM_CODEBOOK3_CODES, lens: &SPECTRUM_CODEBOOK3_LENS },
-    VlcTable { codes: &SPECTRUM_CODEBOOK4_CODES, lens: &SPECTRUM_CODEBOOK4_LENS },
-    VlcTable { codes: &SPECTRUM_CODEBOOK5_CODES, lens: &SPECTRUM_CODEBOOK5_LENS },
-    VlcTable { codes: &SPECTRUM_CODEBOOK6_CODES, lens: &SPECTRUM_CODEBOOK6_LENS },
-    VlcTable { codes: &SPECTRUM_CODEBOOK7_CODES, lens: &SPECTRUM_CODEBOOK7_LENS },
-    VlcTable { codes: &SPECTRUM_CODEBOOK8_CODES, lens: &SPECTRUM_CODEBOOK8_LENS },
-    VlcTable { codes: &SPECTRUM_CODEBOOK9_CODES, lens: &SPECTRUM_CODEBOOK9_LENS },
-    VlcTable { codes: &SPECTRUM_CODEBOOK10_CODES, lens: &SPECTRUM_CODEBOOK10_LENS },
-    VlcTable { codes: &SPECTRUM_CODEBOOK11_CODES, lens: &SPECTRUM_CODEBOOK11_LENS },
-];
-
-/// Make a codebook that returns the index of the read code.
-trait MakeBasicCodebook {
-    type ValueType;
-    fn new(codebook: Codebook<Entry16x16>) -> Self;
+macro_rules! book {
+    ($codes:ident, $lengths:ident) => {{
+        static TREE: HuffmanTree<{ $codes.len() - 1 }> =
+            HuffmanTree::new(&$codes, &$lengths, &indices::<{ $codes.len() }>());
+        TREE.as_codebook()
+    }};
 }
 
-/// Make a codebook that returns a value.
-trait MakeValueCodebook {
-    type ValueType;
-    fn new(codebook: Codebook<Entry16x16>, values: Box<[Self::ValueType]>) -> Self;
-}
-
-/// Codebook for spectral quads.
-#[derive(Default)]
-pub struct QuadsCodebook {
-    codebook: Codebook<Entry16x16>,
-}
+pub struct QuadsCodebook(HuffmanCodebook<'static>);
 
 impl QuadsCodebook {
-    #[inline(always)]
-    pub fn read_quant<B: ReadBitsLtr>(&self, bs: &mut B) -> IoResult<(u8, u8, u8, u8)> {
-        bs.read_codebook(&self.codebook).map(|(cw, _)| AAC_QUADS[cw as usize])
+    #[inline]
+    pub fn read_quant(&self, bs: &mut impl ReadBitsLtr) -> IoResult<(u8, u8, u8, u8)> {
+        let (symbol, _) = self.0.read(bs)?;
+        Ok(AAC_QUADS[usize::from(symbol)])
     }
 }
 
-impl MakeBasicCodebook for QuadsCodebook {
-    type ValueType = (u8, u8, u8, u8);
-
-    fn new(codebook: Codebook<Entry16x16>) -> Self {
-        Self { codebook }
-    }
-}
-
-/// Codebook for spectral pairs.
-#[derive(Default)]
 pub struct PairsCodebook {
-    codebook: Codebook<Entry16x16>,
-    values: Box<[(f32, f32)]>,
+    tree: HuffmanCodebook<'static>,
+    width: usize,
+    bias: usize,
 }
 
 impl PairsCodebook {
-    #[inline(always)]
-    pub fn read_dequant<B: ReadBitsLtr>(&self, bs: &mut B) -> IoResult<(f32, f32)> {
-        bs.read_codebook(&self.codebook).map(|(cw, _)| self.values[cw as usize])
+    #[inline]
+    pub fn read_dequant(&self, bs: &mut impl ReadBitsLtr) -> IoResult<(f32, f32)> {
+        let (symbol, _) = self.tree.read(bs)?;
+        let dequant = |value: usize| {
+            if value < self.bias { -POW43[self.bias - value] } else { POW43[value - self.bias] }
+        };
+        let index = usize::from(symbol);
+        Ok((dequant(index / self.width), dequant(index % self.width)))
     }
 }
 
-impl MakeValueCodebook for PairsCodebook {
-    type ValueType = (f32, f32);
+pub static QUADS: [QuadsCodebook; 4] = [
+    QuadsCodebook(book!(SPECTRUM_CODEBOOK1_CODES, SPECTRUM_CODEBOOK1_LENS)),
+    QuadsCodebook(book!(SPECTRUM_CODEBOOK2_CODES, SPECTRUM_CODEBOOK2_LENS)),
+    QuadsCodebook(book!(SPECTRUM_CODEBOOK3_CODES, SPECTRUM_CODEBOOK3_LENS)),
+    QuadsCodebook(book!(SPECTRUM_CODEBOOK4_CODES, SPECTRUM_CODEBOOK4_LENS)),
+];
 
-    fn new(codebook: Codebook<Entry16x16>, values: Box<[Self::ValueType]>) -> Self {
-        Self { codebook, values }
-    }
-}
+pub static PAIRS: [PairsCodebook; 6] = [
+    PairsCodebook {
+        tree: book!(SPECTRUM_CODEBOOK5_CODES, SPECTRUM_CODEBOOK5_LENS),
+        width: 9,
+        bias: 4,
+    },
+    PairsCodebook {
+        tree: book!(SPECTRUM_CODEBOOK6_CODES, SPECTRUM_CODEBOOK6_LENS),
+        width: 9,
+        bias: 4,
+    },
+    PairsCodebook {
+        tree: book!(SPECTRUM_CODEBOOK7_CODES, SPECTRUM_CODEBOOK7_LENS),
+        width: 8,
+        bias: 0,
+    },
+    PairsCodebook {
+        tree: book!(SPECTRUM_CODEBOOK8_CODES, SPECTRUM_CODEBOOK8_LENS),
+        width: 8,
+        bias: 0,
+    },
+    PairsCodebook {
+        tree: book!(SPECTRUM_CODEBOOK9_CODES, SPECTRUM_CODEBOOK9_LENS),
+        width: 13,
+        bias: 0,
+    },
+    PairsCodebook {
+        tree: book!(SPECTRUM_CODEBOOK10_CODES, SPECTRUM_CODEBOOK10_LENS),
+        width: 13,
+        bias: 0,
+    },
+];
 
-/// Codebook for spectral pairs with an escape code.
-pub struct EscapeCodebook {
-    codebook: Codebook<Entry16x16>,
-    values: Box<[(u16, u16)]>,
-}
-
-impl EscapeCodebook {
-    #[inline(always)]
-    pub fn read_quant<B: ReadBitsLtr>(&self, bs: &mut B) -> IoResult<(u16, u16)> {
-        bs.read_codebook(&self.codebook).map(|(cw, _)| self.values[cw as usize])
-    }
-}
-
-impl MakeValueCodebook for EscapeCodebook {
-    type ValueType = (u16, u16);
-
-    fn new(codebook: Codebook<Entry16x16>, values: Box<[Self::ValueType]>) -> Self {
-        Self { codebook, values }
-    }
-}
-
-/// Given an AAC table containing a list of variable length codes and the length of each code,
-/// generate a codebook.
-fn make_raw_codebook(table: &VlcTable) -> Codebook<Entry16x16> {
-    assert_eq!(table.codes.len(), table.lens.len());
-
-    let len = table.codes.len() as u16;
-
-    // Generate the indicies for each code.
-    let indicies: Vec<u16> = (0..len).collect();
-
-    // Generate the codebook.
-    let mut builder = CodebookBuilder::new(BitOrder::Verbatim);
-
-    // Read in 8-bit blocks.
-    builder.bits_per_read(8);
-
-    builder.make(table.codes, table.lens, &indicies).expect("valid static codebook data")
-}
-
-/// Generate a codebook, but also generate a list of values for each variable length code using
-/// the function `f`. The function `f` maps the index of a code to a value.
-fn make_value_codebook<C, F>(table: &VlcTable, f: F) -> C
-where
-    C: MakeValueCodebook,
-    F: Fn(usize) -> C::ValueType,
-{
-    let codebook = make_raw_codebook(table);
-
-    // Generate values for the codebook.
-    let values: Vec<C::ValueType> = (0..table.codes.len()).map(f).collect();
-
-    C::new(codebook, values.into_boxed_slice())
-}
-
-/// Generate a codebook without any stored values.
-fn make_basic_codebook<C>(table: &VlcTable) -> C
-where
-    C: MakeBasicCodebook,
-{
-    C::new(make_raw_codebook(table))
-}
-
-/// Inverse quantization.
-#[inline(always)]
-fn iquant(val: usize) -> f32 {
-    f32::powf(val as f32, 4.0 / 3.0)
-}
-
-fn signed_pair<const MOD: usize>(cw: usize) -> (f32, f32) {
-    let modulo_2 = MOD >> 1;
-
-    let a = cw / MOD;
-    let b = cw % MOD;
-
-    let x = if modulo_2 > a { -iquant(modulo_2 - a) } else { iquant(a - modulo_2) };
-    let y = if modulo_2 > b { -iquant(modulo_2 - b) } else { iquant(b - modulo_2) };
-
-    (x, y)
-}
-
-fn unsigned_pair<const MOD: usize>(cw: usize) -> (f32, f32) {
-    (iquant(cw / MOD), iquant(cw % MOD))
-}
-
-fn escape_pair<const MOD: usize>(cw: usize) -> (u16, u16) {
-    ((cw / MOD) as u16, (cw % MOD) as u16)
-}
-
-pub static QUADS: OnceBox<[QuadsCodebook; 4]> = OnceBox::new();
-
-pub fn init_quads() -> Box<[QuadsCodebook; 4]> {
-    Box::new([
-        make_basic_codebook(&SPECTRUM_TABLES[0]),
-        make_basic_codebook(&SPECTRUM_TABLES[1]),
-        make_basic_codebook(&SPECTRUM_TABLES[2]),
-        make_basic_codebook(&SPECTRUM_TABLES[3]),
-    ])
-}
-
-pub static PAIRS: OnceBox<[PairsCodebook; 6]> = OnceBox::new();
-
-pub fn init_pairs() -> Box<[PairsCodebook; 6]> {
-    Box::new([
-        make_value_codebook(&SPECTRUM_TABLES[4], signed_pair::<9>),
-        make_value_codebook(&SPECTRUM_TABLES[5], signed_pair::<9>),
-        make_value_codebook(&SPECTRUM_TABLES[6], unsigned_pair::<8>),
-        make_value_codebook(&SPECTRUM_TABLES[7], unsigned_pair::<8>),
-        make_value_codebook(&SPECTRUM_TABLES[8], unsigned_pair::<13>),
-        make_value_codebook(&SPECTRUM_TABLES[9], unsigned_pair::<13>),
-    ])
-}
-
-pub static ESC: OnceBox<EscapeCodebook> = OnceBox::new();
-
-pub fn init_esc() -> Box<EscapeCodebook> {
-    Box::new(make_value_codebook(&SPECTRUM_TABLES[10], escape_pair::<17>))
-}
-
-pub static SCALEFACTORS: OnceBox<Codebook<Entry8x16>> = OnceBox::new();
-
-pub fn init_scalefactors() -> Box<Codebook<Entry8x16>> {
-    assert_eq!(SCF_CODEBOOK_CODES.len(), SCF_CODEBOOK_LENS.len());
-
-    let len = SCF_CODEBOOK_CODES.len() as u8;
-
-    // Generate the values for the codebook.
-    let values: Vec<u8> = (0..len).collect();
-
-    // Generate the codebook.
-    let mut builder = CodebookBuilder::new(BitOrder::Verbatim);
-
-    // Read in 8-bit blocks.
-    builder.bits_per_read(8);
-
-    Box::new(
-        builder
-            .make(&SCF_CODEBOOK_CODES, &SCF_CODEBOOK_LENS, &values)
-            .expect("valid static codebook data"),
-    )
-}
+pub static ESC: HuffmanCodebook<'static> =
+    book!(SPECTRUM_CODEBOOK11_CODES, SPECTRUM_CODEBOOK11_LENS);
+pub static SCALEFACTORS: HuffmanCodebook<'static> = book!(SCF_CODEBOOK_CODES, SCF_CODEBOOK_LENS);

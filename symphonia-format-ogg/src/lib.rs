@@ -15,14 +15,25 @@
 #![allow(clippy::identity_op)]
 #![allow(clippy::manual_range_contains)]
 
+#[cfg(feature = "alloc")]
 #[macro_use]
 extern crate alloc;
 
+#[cfg(feature = "alloc")]
 mod common;
+#[cfg(feature = "alloc")]
 mod demuxer;
+#[cfg(feature = "alloc")]
 mod logical;
+#[cfg(feature = "alloc")]
 mod mappings;
+#[cfg(feature = "alloc")]
 mod page;
+#[cfg(feature = "alloc")]
 mod physical;
 
+#[cfg(feature = "alloc")]
 pub use demuxer::OggReader;
+
+mod packet_reader;
+pub use packet_reader::{OggPacket, OggPacketReader, VorbisPcmCursor};

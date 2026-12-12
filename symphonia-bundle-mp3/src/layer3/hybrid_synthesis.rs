@@ -12,140 +12,9 @@ use crate::common::FrameHeader;
 
 use super::{GranuleChannel, common::*};
 
-use core::{convert::TryInto, f64};
+use core::convert::TryInto;
 
-use alloc::boxed::Box;
-
-#[cfg(not(feature = "std"))]
-use num_traits::float::Float;
-
-use once_cell::race::OnceBox;
-
-static IMDCT_WINDOWS: OnceBox<[[f32; 36]; 4]> = OnceBox::new();
-
-/// Hybrid synthesesis IMDCT window coefficients for: Long, Start, Short, and End block, in that
-/// order.
-///
-/// For long blocks:
-///
-/// ```text
-/// W[ 0..36] = sin(PI/36.0 * (i + 0.5))
-/// ```
-///
-/// For start blocks:
-///
-/// ```text
-/// W[ 0..18] = sin(PI/36.0 * (i + 0.5))
-/// W[18..24] = 1.0
-/// W[24..30] = sin(PI/12.0 * ((i - 18) - 0.5))
-/// W[30..36] = 0.0
-/// ```
-///
-/// For short blocks (to be applied to each 12 sample window):
-///
-/// ```text
-/// W[ 0..12] = sin(PI/12.0 * (i + 0.5))
-/// W[12..36] = 0.0
-/// ```
-///
-/// For end blocks:
-///
-/// ```text
-/// W[ 0..6 ] = 0.0
-/// W[ 6..12] = sin(PI/12.0 * ((i - 6) + 0.5))
-/// W[12..18] = 1.0
-/// W[18..36] = sin(PI/36.0 * (i + 0.5))
-/// ```
-fn init_imdct_windows() -> Box<[[f32; 36]; 4]> {
-    const PI_36: f64 = f64::consts::PI / 36.0;
-    const PI_12: f64 = f64::consts::PI / 12.0;
-
-    let mut windows = [[0f32; 36]; 4];
-
-    // Window for Long blocks.
-    for i in 0..36 {
-        windows[0][i] = (PI_36 * (i as f64 + 0.5)).sin() as f32;
-    }
-
-    // Window for Start blocks (indicies 30..36 implictly 0.0).
-    for i in 0..18 {
-        windows[1][i] = (PI_36 * (i as f64 + 0.5)).sin() as f32;
-    }
-    for i in 18..24 {
-        windows[1][i] = 1.0;
-    }
-    for i in 24..30 {
-        windows[1][i] = (PI_12 * ((i - 18) as f64 + 0.5)).sin() as f32;
-    }
-
-    // Window for Short blocks.
-    for i in 0..12 {
-        windows[2][i] = (PI_12 * (i as f64 + 0.5)).sin() as f32;
-    }
-
-    // Window for End blocks (indicies 0..6 implicitly 0.0).
-    for i in 6..12 {
-        windows[3][i] = (PI_12 * ((i - 6) as f64 + 0.5)).sin() as f32;
-    }
-    for i in 12..18 {
-        windows[3][i] = 1.0;
-    }
-    for i in 18..36 {
-        windows[3][i] = (PI_36 * (i as f64 + 0.5)).sin() as f32;
-    }
-
-    Box::new(windows)
-}
-
-static IMDCT_HALF_COS_12: OnceBox<[[f32; 6]; 6]> = OnceBox::new();
-
-/// Builds the half 12-point IMDCT cosine coefficient table on first use.
-fn init_imdct_half_cos_12() -> Box<[[f32; 6]; 6]> {
-    const PI_24: f64 = f64::consts::PI / 24.0;
-
-    let mut cos = [[0f32; 6]; 6];
-
-    for (i, cos_i) in cos.iter_mut().enumerate() {
-        for (k, cos_ik) in cos_i.iter_mut().enumerate() {
-            // Only compute the middle half of the cosine lookup table (i offset by 3).
-            let n = (2 * (i + 3) + (12 / 2) + 1) * (2 * k + 1);
-            *cos_ik = (PI_24 * n as f64).cos() as f32;
-        }
-    }
-
-    Box::new(cos)
-}
-
-/// Pair of lookup tables, CS and CA, for alias reduction.
-///
-/// As per ISO/IEC 11172-3, CS and CA are calculated as follows:
-///
-/// ```text
-/// cs[i] =  1.0 / sqrt(1.0 + c[i]^2)
-/// ca[i] = c[i] / sqrt(1.0 + c[i]^2)
-/// ```
-///
-/// where:
-/// ```text
-/// c[i] = [ -0.6, -0.535, -0.33, -0.185, -0.095, -0.041, -0.0142, -0.0037 ]
-/// ```
-static ANTIALIAS_CS_CA: OnceBox<([f32; 8], [f32; 8])> = OnceBox::new();
-
-/// Builds the alias reduction coefficient tables on first use.
-fn init_antialias_cs_ca() -> Box<([f32; 8], [f32; 8])> {
-    const C: [f64; 8] = [-0.6, -0.535, -0.33, -0.185, -0.095, -0.041, -0.0142, -0.0037];
-
-    let mut cs = [0f32; 8];
-    let mut ca = [0f32; 8];
-
-    for i in 0..8 {
-        let sqrt = (1.0 + C[i] * C[i]).sqrt();
-        cs[i] = (1.0 / sqrt) as f32;
-        ca[i] = (C[i] / sqrt) as f32;
-    }
-
-    Box::new((cs, ca))
-}
+use super::tables::{ANTIALIAS_CS_CA, IMDCT_HALF_COS_12, IMDCT_WINDOWS};
 
 /// Reorder samples that are part of short blocks into sub-band order.
 pub(super) fn reorder(header: &FrameHeader, channel: &mut GranuleChannel, buf: &mut [f32; 576]) {
@@ -230,7 +99,7 @@ pub(super) fn antialias(channel: &mut GranuleChannel, samples: &mut [f32; 576]) 
     };
 
     // Amortize the lazy initializer fetch over the entire anti-aliasing operation.
-    let (cs, ca): &([f32; 8], [f32; 8]) = ANTIALIAS_CS_CA.get_or_init(init_antialias_cs_ca);
+    let (cs, ca): &([f32; 8], [f32; 8]) = &ANTIALIAS_CS_CA;
 
     // The number of potentially non-zero sub-bands. All sub-bands from this index onwards are
     // zeroed.
@@ -307,9 +176,9 @@ pub(super) fn hybrid_synthesis(
     if sb_split > 0 {
         // Select the appropriate window given the block type.
         let window: &[f32; 36] = match channel.block_type {
-            BlockType::Start => &IMDCT_WINDOWS.get_or_init(init_imdct_windows)[1],
-            BlockType::End => &IMDCT_WINDOWS.get_or_init(init_imdct_windows)[3],
-            _ => &IMDCT_WINDOWS.get_or_init(init_imdct_windows)[0],
+            BlockType::Start => &IMDCT_WINDOWS[1],
+            BlockType::End => &IMDCT_WINDOWS[3],
+            _ => &IMDCT_WINDOWS[0],
         };
 
         let sb_long_end = sb_split.min(sb_limit);
@@ -332,7 +201,7 @@ pub(super) fn hybrid_synthesis(
     // using the 12-point IMDCT on each of the three windows.
     if sb_split < 32 {
         // Select the short block window.
-        let window: &[f32; 36] = &IMDCT_WINDOWS.get_or_init(init_imdct_windows)[2];
+        let window: &[f32; 36] = &IMDCT_WINDOWS[2];
 
         let sb_short_begin = sb_split.min(sb_limit);
 
@@ -366,7 +235,7 @@ pub(super) fn hybrid_synthesis(
 /// Performs the 12-point IMDCT, and windowing for each of the 3 short windows of a short block, and
 /// then overlap-adds the result.
 fn imdct12_win(x: &mut [f32; 18], window: &[f32; 36], overlap: &mut [f32; 18]) {
-    let cos12: &[[f32; 6]; 6] = IMDCT_HALF_COS_12.get_or_init(init_imdct_half_cos_12);
+    let cos12: &[[f32; 6]; 6] = &IMDCT_HALF_COS_12;
 
     let mut tmp = [0.0; 36];
 
@@ -491,9 +360,11 @@ pub fn frequency_inversion(samples: &mut [f32; 576]) {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        BlockType, GranuleChannel, IMDCT_WINDOWS, antialias, imdct12_win, init_imdct_windows,
-    };
+    #[cfg(not(feature = "std"))]
+    extern crate std;
+    #[cfg(not(feature = "std"))]
+    use self::std::format;
+    use super::{BlockType, GranuleChannel, IMDCT_WINDOWS, antialias, imdct12_win};
     use core::f64;
 
     fn antialias_inputs(rzero: usize) -> [(&'static str, [f32; 576]); 3] {
@@ -662,7 +533,7 @@ mod tests {
             0.2994, 0.7157,
         ];
 
-        let window = &IMDCT_WINDOWS.get_or_init(init_imdct_windows)[2];
+        let window = &IMDCT_WINDOWS[2];
 
         let mut actual = TEST_VECTOR;
         let mut overlap = [0.0; 18];

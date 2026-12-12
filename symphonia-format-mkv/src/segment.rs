@@ -15,7 +15,6 @@ use core::num::NonZeroU64;
 #[cfg(not(feature = "std"))]
 use symphonia_core::collections::HashMap;
 
-#[cfg(not(feature = "std"))]
 use num_traits::float::Float;
 
 #[cfg(feature = "std")]
@@ -218,7 +217,7 @@ impl SegmentTicks {
         if track_timestamp_scale == 1.0 {
             return TrackTicks(self.0);
         }
-        TrackTicks((self.0 as f64 * track_timestamp_scale).round() as u64)
+        TrackTicks(Float::round(self.0 as f64 * track_timestamp_scale) as u64)
     }
 }
 

@@ -14,6 +14,7 @@ fn end_of_bitstream<T>() -> IoResult<T> {
     Err(end_of_bitstream_error())
 }
 
+#[cfg(feature = "alloc")]
 pub mod vlc {
     //! The `vlc` module provides support for decoding variable-length codes (VLC).
 
@@ -459,6 +460,12 @@ mod private {
     use crate::io::IoResult;
 
     pub trait FetchBitsLtr {
+        /// Fill a short cache from already buffered bytes. Stream readers fetch bytes on demand.
+        #[inline]
+        fn prefetch_buffered_bits(&mut self, _min_bits: u32) -> IoResult<()> {
+            Ok(())
+        }
+
         /// Discard any remaining bits in the source and fetch 1 or more new bits.
         fn fetch_bits(&mut self) -> IoResult<()>;
 
@@ -769,6 +776,7 @@ pub trait ReadBitsLtr: private::FetchBitsLtr {
     /// Reads a codebook value from the `BitStream` using the provided `Codebook` and returns the
     /// decoded value or an error.
     #[inline(always)]
+    #[cfg(feature = "alloc")]
     fn read_codebook<E: vlc::CodebookEntry>(
         &mut self,
         codebook: &vlc::Codebook<E>,
@@ -863,6 +871,7 @@ impl<B: ReadBytes> ReadBitsLtr for BitStreamLtr<'_, B> {}
 ///
 /// Stated another way, if N-bits are read from a `BitReaderLtr` then bit 0, the first bit read,
 /// is the most-significant bit, and bit N-1, the last bit read, is the least-significant.
+#[derive(Clone)]
 pub struct BitReaderLtr<'a> {
     buf: &'a [u8],
     bits: u64,
@@ -877,6 +886,14 @@ impl<'a> BitReaderLtr<'a> {
 }
 
 impl private::FetchBitsLtr for BitReaderLtr<'_> {
+    #[inline]
+    fn prefetch_buffered_bits(&mut self, min_bits: u32) -> IoResult<()> {
+        if self.n_bits_left < min_bits {
+            self.fetch_bits_partial()?;
+        }
+        Ok(())
+    }
+
     #[inline]
     fn fetch_bits_partial(&mut self) -> IoResult<()> {
         let num_bytes = (u64::BITS - self.n_bits_left) as usize >> 3;
@@ -1209,6 +1226,7 @@ pub trait ReadBitsRtl: private::FetchBitsRtl {
     }
 
     #[inline(always)]
+    #[cfg(feature = "alloc")]
     fn read_codebook<E: vlc::CodebookEntry>(
         &mut self,
         codebook: &vlc::Codebook<E>,
@@ -1380,8 +1398,12 @@ impl FiniteBitStream for BitReaderRtl<'_> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "alloc")]
+    use alloc::vec::Vec;
+    #[cfg(feature = "alloc")]
     use rand::{Rng, SeedableRng};
 
+    #[cfg(feature = "alloc")]
     use super::vlc::{BitOrder, Codebook, CodebookBuilder, Entry8x8};
     use super::{BitReaderLtr, ReadBitsLtr};
     use super::{BitReaderRtl, ReadBitsRtl};
@@ -1674,6 +1696,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "alloc")]
     fn verify_codebook_builder_make_empty() {
         // Empty codebook.
         let mut builder = CodebookBuilder::new(BitOrder::Verbatim);
@@ -1682,6 +1705,7 @@ mod tests {
         assert_eq!(codebook.unwrap().is_empty(), true);
     }
 
+    #[cfg(feature = "alloc")]
     fn generate_codebook(bit_order: BitOrder) -> (Codebook<Entry8x8>, Vec<u8>, &'static str) {
         // Codewords in MSb bit-order.
         #[rustfmt::skip]
@@ -1747,6 +1771,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "alloc")]
     fn verify_bitstreamltr_read_codebook() {
         let (codebook, buf, text) = generate_codebook(BitOrder::Verbatim);
 
@@ -1759,6 +1784,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "alloc")]
     fn fuzz_bitstreamltr_read_codebook() {
         // Short fuzzing of codebook decoding.
         use rand::rngs::SmallRng;
@@ -2062,6 +2088,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "alloc")]
     fn verify_bitstreamrtl_read_codebook() {
         // The codewords are in MSb bit-order, but reading the bitstream in LSb order. Therefore,
         // use the reverse bit order.
@@ -2076,6 +2103,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "alloc")]
     fn fuzz_bitstreamrtl_read_codebook() {
         // Short fuzzing of codebook decoding.
         use rand::rngs::SmallRng;

@@ -147,9 +147,14 @@ pub struct SynthesisState {
     v_front: usize,
 }
 
-impl Default for SynthesisState {
-    fn default() -> Self {
+impl SynthesisState {
+    pub const fn new() -> Self {
         SynthesisState { v_vec: [[0f32; 64]; 16], v_front: 0 }
+    }
+
+    pub fn reset(&mut self) {
+        self.v_vec.fill([0.0; 64]);
+        self.v_front = 0;
     }
 }
 

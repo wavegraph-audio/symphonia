@@ -11,7 +11,6 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-use symphonia_core::audio::{AudioBuffer, AudioMut};
 use symphonia_core::errors::{Result, decode_error};
 use symphonia_core::io::ReadBitsLtr;
 
@@ -23,29 +22,36 @@ use crate::aac::ics;
 
 #[derive(Clone)]
 pub struct ChannelPair {
-    pub is_pair: bool,
-    pub channel: usize,
     ms_mask_present: u8,
     ms_used: [[bool; MAX_SFBS]; MAX_WINDOWS],
     ics0: ics::Ics,
     ics1: ics::Ics,
-    lcg: Lcg,
+    lcg: [Lcg; 2],
 }
 
 impl ChannelPair {
-    pub fn new(is_pair: bool, channel: usize, sbinfo: GASubbandInfo) -> Self {
+    pub const fn new() -> Self {
         Self {
-            is_pair,
-            channel,
             ms_mask_present: 0,
             ms_used: [[false; MAX_SFBS]; MAX_WINDOWS],
-            ics0: ics::Ics::new(sbinfo),
-            ics1: ics::Ics::new(sbinfo),
-            lcg: Lcg::new(0x1f2e3d4c), // Use the same seed as ffmpeg for symphonia-check.
+            ics0: ics::Ics::new(GASubbandInfo::DEFAULT),
+            ics1: ics::Ics::new(GASubbandInfo::DEFAULT),
+            lcg: [const { Lcg::new(0x1f2e3d4c) }; 2], // Use the same seed as ffmpeg for symphonia-check.
         }
     }
 
+    pub fn set_bands(&mut self, bands: GASubbandInfo) {
+        self.ics0.set_bands(bands);
+        self.ics1.set_bands(bands);
+        self.reset_noise();
+    }
+
+    fn reset_noise(&mut self) {
+        self.lcg = [const { Lcg::new(0x1f2e3d4c) }; 2];
+    }
+
     pub fn reset(&mut self) {
+        self.reset_noise();
         self.ics0.reset();
         self.ics1.reset();
     }
@@ -54,8 +60,10 @@ impl ChannelPair {
         &mut self,
         bs: &mut B,
         aot: AudioObjectType,
+        channel: usize,
     ) -> Result<()> {
-        self.ics0.decode(bs, &mut self.lcg, aot, false)?;
+        let ics = if channel == 0 { &mut self.ics0 } else { &mut self.ics1 };
+        ics.decode(bs, &mut self.lcg[channel], aot, false)?;
         Ok(())
     }
 
@@ -103,8 +111,8 @@ impl ChannelPair {
             self.ics1.info.copy_from_common(&self.ics0.info);
         }
 
-        self.ics0.decode(bs, &mut self.lcg, aot, common_window)?;
-        self.ics1.decode(bs, &mut self.lcg, aot, common_window)?;
+        self.ics0.decode(bs, &mut self.lcg[0], aot, common_window)?;
+        self.ics1.decode(bs, &mut self.lcg[0], aot, common_window)?;
 
         // Joint-stereo decoding
         if common_window {
@@ -159,24 +167,10 @@ impl ChannelPair {
         Ok(())
     }
 
-    pub fn synth_audio(
-        &mut self,
-        dsp: &mut dsp::Dsp,
-        abuf: &mut AudioBuffer<f32>,
-        rate_idx: usize,
-    ) {
-        self.ics0.synth_channel(
-            dsp,
-            rate_idx,
-            abuf.plane_mut(self.channel).expect("channel index is valid"),
-        );
-
-        if self.is_pair {
-            self.ics1.synth_channel(
-                dsp,
-                rate_idx,
-                abuf.plane_mut(self.channel + 1).expect("channel+1 index is valid"),
-            );
+    pub fn synth_audio(&mut self, dsp: &mut dsp::Dsp, planes: &mut [&mut [f32]], rate_idx: usize) {
+        self.ics0.synth_channel(dsp, rate_idx, planes[0]);
+        if let Some(right) = planes.get_mut(1) {
+            self.ics1.synth_channel(dsp, rate_idx, right);
         }
     }
 }

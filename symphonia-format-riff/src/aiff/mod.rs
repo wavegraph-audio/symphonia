@@ -8,8 +8,6 @@
 #[cfg(feature = "std")]
 use std::collections::HashMap;
 #[cfg(feature = "std")]
-use std::io::{Seek, SeekFrom};
-#[cfg(feature = "std")]
 use std::sync::Arc;
 
 use alloc::{boxed::Box, vec::Vec};
@@ -18,7 +16,6 @@ use alloc::{boxed::Box, vec::Vec};
 use alloc::sync::Arc;
 #[cfg(not(feature = "std"))]
 use symphonia_core::collections::HashMap;
-#[cfg(not(feature = "std"))]
 use symphonia_core::io::SeekFrom;
 
 use symphonia_core::codecs::CodecParameters;
@@ -200,7 +197,7 @@ impl<'s> AiffReader<'s> {
 
         // Seek to the start of the sound data.
         if is_seekable {
-            mss.seek(SeekFrom::Start(ssnd.data_start_pos))?;
+            mss.seek_stream(SeekFrom::Start(ssnd.data_start_pos))?;
         }
 
         // Metadata processing.
@@ -455,7 +452,7 @@ impl FormatReader for AiffReader<'_> {
         // If the reader supports seeking we can seek directly to the frame's offset wherever it may
         // be.
         if self.reader.is_seekable() {
-            self.reader.seek(SeekFrom::Start(seek_pos))?;
+            self.reader.seek_stream(SeekFrom::Start(seek_pos))?;
         }
         // If the reader does not support seeking, we can only emulate forward seeks by consuming
         // bytes. If the reader has to seek backwards, return an error.

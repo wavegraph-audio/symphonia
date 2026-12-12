@@ -13,7 +13,6 @@ use log::warn;
 
 use alloc::{boxed::Box, vec::Vec};
 
-#[cfg(not(feature = "std"))]
 use num_traits::float::Float;
 
 use symphonia_common::mpeg::video::{
@@ -71,7 +70,7 @@ fn make_audio_codec_params(
         codec_params.with_profile(profile);
     }
 
-    codec_params.with_sample_rate(audio.sampling_frequency.round() as u32);
+    codec_params.with_sample_rate(Float::round(audio.sampling_frequency) as u32);
     codec_params.with_channels(Channels::Discrete(audio.channels.get() as u16));
 
     let format = audio.bit_depth.and_then(|bits| match bits.get() {

@@ -9,11 +9,7 @@ use alloc::collections::{BTreeMap, BTreeSet};
 use symphonia_core::errors::Result;
 use symphonia_core::io::{MediaSourceStream, ReadBytes, ScopedStream, SeekBuffered};
 
-#[cfg(feature = "std")]
-use std::io::{Seek, SeekFrom};
-
-#[cfg(not(feature = "std"))]
-use symphonia_core::io::{MediaSource, SeekFrom};
+use symphonia_core::io::SeekFrom;
 
 use super::logical::{InspectState, LogicalStream};
 use super::page::*;
@@ -112,10 +108,10 @@ pub fn probe_stream_end(
     // Optimization: Try a linear scan of the last few pages first. This will cover all
     // non-chained physical streams, which is the majority of cases.
     if byte_range_end >= linear_scan_len && byte_range_start <= byte_range_end - linear_scan_len {
-        reader.seek(SeekFrom::Start(byte_range_end - linear_scan_len))?;
+        reader.seek_stream(SeekFrom::Start(byte_range_end - linear_scan_len))?;
     }
     else {
-        reader.seek(SeekFrom::Start(byte_range_start))?;
+        reader.seek_stream(SeekFrom::Start(byte_range_start))?;
     }
 
     pages.next_page(reader)?;
@@ -133,7 +129,7 @@ pub fn probe_stream_end(
 
         loop {
             let mid = (end + start) / 2;
-            reader.seek(SeekFrom::Start(mid))?;
+            reader.seek_stream(SeekFrom::Start(mid))?;
 
             match pages.next_page(reader) {
                 Ok(_) => (),
@@ -155,7 +151,7 @@ pub fn probe_stream_end(
         }
 
         // Scan the last few pages of the physical stream.
-        reader.seek(SeekFrom::Start(start))?;
+        reader.seek_stream(SeekFrom::Start(start))?;
 
         pages.next_page(reader)?;
 
@@ -166,7 +162,7 @@ pub fn probe_stream_end(
     };
 
     // Restore the original page
-    reader.seek(SeekFrom::Start(byte_range_start))?;
+    reader.seek_stream(SeekFrom::Start(byte_range_start))?;
     pages.next_page(reader)?;
 
     Ok(result)

@@ -361,28 +361,18 @@ impl MediaSourceStream<'_> {
     }
 
     /// Seeks the underlying source and returns the new stream position.
-    fn seek_stream(&mut self, pos: SeekFrom) -> IoResult<u64> {
+    pub fn seek_stream(&mut self, pos: SeekFrom) -> IoResult<u64> {
         // The current position of the underlying reader is ahead of the current position of the
         // MediaSourceStream by how ever many bytes have not been read from the read-ahead buffer
         // yet. When seeking from the current position adjust the position delta to offset that
         // difference.
-        #[cfg(feature = "std")]
         let pos = match pos {
             SeekFrom::Current(0) => return Ok(self.pos()),
             SeekFrom::Current(delta_pos) => {
                 let delta = delta_pos - self.unread_buffer_len() as i64;
-                self.inner.seek(std::io::SeekFrom::from(SeekFrom::Current(delta)))
+                self.inner.seek_stream(SeekFrom::Current(delta))
             }
-            _ => self.inner.seek(std::io::SeekFrom::from(pos)),
-        }?;
-        #[cfg(not(feature = "std"))]
-        let pos = match pos {
-            SeekFrom::Current(0) => return Ok(self.pos()),
-            SeekFrom::Current(delta_pos) => {
-                let delta = delta_pos - self.unread_buffer_len() as i64;
-                self.inner.seek(SeekFrom::Current(delta))
-            }
-            _ => self.inner.seek(pos),
+            _ => self.inner.seek_stream(pos),
         }?;
 
         self.reset(pos);

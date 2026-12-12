@@ -1,0 +1,3 @@
+[default]
+# ISO BMFF track boxes and QuickTime alias data references use these FourCCs.
+extend-ignore-re = ['b"trak"', 'b"alis"']

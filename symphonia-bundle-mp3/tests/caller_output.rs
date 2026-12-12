@@ -51,7 +51,7 @@ fn frame_sizes_and_channel_counts() -> Result<()> {
     Ok(())
 }
 
-#[cfg(feature = "mp3")]
+#[cfg(all(feature = "mp3", feature = "alloc"))]
 #[test]
 fn layer3_retry_trim_and_reset() -> Result<()> {
     use symphonia_bundle_mp3::MpaDecoder;

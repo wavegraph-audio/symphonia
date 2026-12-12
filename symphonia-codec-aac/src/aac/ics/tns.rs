@@ -16,7 +16,6 @@ use symphonia_core::io::ReadBitsLtr;
 
 use core::f32::consts;
 
-#[cfg(not(feature = "std"))]
 use num_traits::float::Float;
 
 use crate::aac::common::*;
@@ -88,7 +87,7 @@ impl TnsCoeffs {
                     val as i8
                 });
 
-                *el = (if c >= 0.0 { c / iqfac } else { c / iqfac_m }).sin();
+                *el = Float::sin(if c >= 0.0 { c / iqfac } else { c / iqfac_m });
             }
 
             // Generate LPC coefficients

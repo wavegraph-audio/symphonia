@@ -17,27 +17,31 @@
 #![allow(clippy::collapsible_else_if)]
 #![cfg_attr(not(feature = "std"), no_std)]
 
-#[macro_use]
+#[cfg(feature = "alloc")]
 extern crate alloc;
 
-use alloc::{boxed::Box, vec::Vec};
-use core::cmp::min;
-
-use symphonia_core::audio::{
-    AsGenericAudioBufferRef, AudioBuffer, AudioMut, AudioSpec, Channels, GenericAudioBufferRef,
-    layouts,
-};
-use symphonia_core::codecs::CodecInfo;
-use symphonia_core::codecs::audio::well_known::CODEC_ID_ALAC;
-use symphonia_core::codecs::audio::{AudioCodecParameters, AudioDecoderOptions};
-use symphonia_core::codecs::audio::{AudioDecoder, FinalizeResult};
-use symphonia_core::codecs::registry::{RegisterableAudioDecoder, SupportedAudioCodec};
-use symphonia_core::errors::{Result, decode_error, unsupported_error};
-use symphonia_core::io::{BitReaderLtr, ReadBitsLtr};
-use symphonia_core::packet::PacketRef;
-use symphonia_core::support_audio_codec;
+#[cfg(feature = "alloc")]
+use alloc::boxed::Box;
+use core::{cmp::min, ops::Range};
 
 use symphonia_common::apple::audio::alac::MagicCookie;
+#[cfg(feature = "alloc")]
+use symphonia_core::audio::{AsGenericAudioBufferRef, AudioBuffer, GenericAudioBufferRef};
+use symphonia_core::audio::{AudioSpec, Channels, PlanarAudioOutput, layouts};
+#[cfg(feature = "alloc")]
+use symphonia_core::codecs::CodecInfo;
+#[cfg(feature = "alloc")]
+use symphonia_core::codecs::audio::well_known::CODEC_ID_ALAC;
+#[cfg(feature = "alloc")]
+use symphonia_core::codecs::audio::{AudioCodecParameters, AudioDecoder, FinalizeResult};
+use symphonia_core::codecs::audio::{AudioDecoderOptions, AudioFrameDecoder};
+#[cfg(feature = "alloc")]
+use symphonia_core::codecs::registry::{RegisterableAudioDecoder, SupportedAudioCodec};
+use symphonia_core::errors::{Error, Result, decode_error, unsupported_error};
+use symphonia_core::io::{BitReaderLtr, ReadBitsLtr};
+use symphonia_core::packet::PacketRef;
+#[cfg(feature = "alloc")]
+use symphonia_core::support_audio_codec;
 
 /// Single Channel Element (SCE) tag.
 const ALAC_ELEM_TAG_SCE: u32 = 0;
@@ -122,9 +126,9 @@ impl ElementChannel {
         let mut zero_run_end = 0;
 
         for (i, sample) in out.iter_mut().enumerate() {
-            // If the current sample is within a run of zeros, skip to the next sample since the
-            // output is already zeroed.
+            // If the current sample is within a run of zeros, write silence into the caller's plane.
             if i < zero_run_end {
+                *sample = 0;
                 continue;
             }
 
@@ -210,7 +214,7 @@ impl ElementChannel {
             // Value of the output sample before prediction (the residual or difference).
             let mut res = out[i];
 
-            // Value of the sample preceeding the first past sample.
+            // Value of the sample preceding the first past sample.
             let past0 = out[i - order - 1];
 
             // Run the FIR filter.
@@ -269,161 +273,191 @@ impl ElementChannel {
     }
 }
 
-/// Apple Lossless Audio Codec (ALAC) decoder.
-pub struct AlacDecoder {
-    /// Codec paramters.
-    params: AudioCodecParameters,
-    /// A temporary buffer to store the tail bits while decoding an element with a bit-shift > 0. If
-    /// `config.num_channels` > 1, then this buffer must be 2x the frame length.
-    tail_bits: Vec<u16>,
-    /// ALAC codec-specific configuration.
+/// Decodes independently framed Apple Lossless packets from an MP4 or Core Audio Format container.
+///
+/// Output samples are signed, left-aligned `i32` values in the channel order given by
+/// [`Self::spec`]. A packet borrows its compressed bytes throughout decoding. Uncompressed
+/// low-order bits for high-resolution audio are read directly from the packet, so all
+/// per-sample storage is supplied by the output planes.
+pub struct AlacFrameDecoder {
     config: MagicCookie,
-    /// Output buffer.
+    spec: AudioSpec,
+    gapless: bool,
+}
+
+impl AlacFrameDecoder {
+    /// Configure the decoder from the track's ALAC magic cookie.
+    pub fn try_new(cookie: &[u8], opts: &AudioDecoderOptions) -> Result<Self> {
+        let config = MagicCookie::read(cookie)?;
+        // Retain the existing decoder's upper bound of sixteen standard ALAC frames.
+        if config.frame_length > 16 * 4096 {
+            return unsupported_error("common (alac): frame length too large");
+        }
+        if config.frame_length == 0 || config.bit_depth == 0 {
+            return decode_error("alac: invalid frame length or bit depth");
+        }
+        let spec = AudioSpec::new(config.sample_rate, config.channels.clone());
+        Ok(Self { config, spec, gapless: opts.gapless })
+    }
+
+    /// Maximum number of samples per channel in one ALAC packet, according to the cookie.
+    pub fn max_frames(&self) -> usize {
+        self.config.frame_length as usize
+    }
+
+    /// Decode one packet into the caller's planes and return the range to present.
+    ///
+    /// A short final frame only requires enough space for its actual number of samples.
+    /// A destination capacity error may be retried with the same packet.
+    pub fn decode_into<O: PlanarAudioOutput<i32> + ?Sized>(
+        &mut self,
+        packet: &PacketRef<'_>,
+        output: &mut O,
+    ) -> Result<Range<usize>> {
+        let mut bs = BitReaderLtr::new(packet.data);
+        let mut tag = next_channel_element(&mut bs)?;
+        let mut element = Element::read(&self.config, &mut bs)?;
+        let frames = element.num_samples;
+        let num_channels = usize::from(self.config.num_channels);
+        let channel_map = map_channels(&self.config.channels);
+
+        // Acquire and validate every output plane before modifying any of them.
+        let mut slots: [&mut [i32]; 8] = Default::default();
+        let planes = &mut slots[..num_channels];
+        {
+            let mut available = output.prepare_planes(&self.spec, frames)?;
+            for plane in &mut *planes {
+                *plane = available
+                    .next()
+                    .and_then(|samples| samples.get_mut(..frames))
+                    .ok_or(Error::LimitError("alac: insufficient output space"))?;
+            }
+        }
+
+        let mut channel = 0;
+        loop {
+            let next_plane = |ch: usize| usize::from(channel_map[ch]);
+            let out0 = core::mem::take(&mut planes[next_plane(channel)]);
+            channel += 1;
+            let out1 = if tag == ALAC_ELEM_TAG_CPE {
+                if channel == num_channels {
+                    return decode_error("alac: too many channels in packet");
+                }
+                let plane = core::mem::take(&mut planes[next_plane(channel)]);
+                channel += 1;
+                Some(plane)
+            }
+            else {
+                None
+            };
+
+            decode_sce_or_cpe(&self.config, &mut bs, &element, out0, out1)?;
+            if channel == num_channels {
+                break;
+            }
+            tag = next_channel_element(&mut bs)?;
+            element = Element::read(&self.config, &mut bs)?;
+            if element.num_samples != frames {
+                return decode_error("alac: channel elements have different lengths");
+            }
+        }
+
+        if !self.gapless {
+            return Ok(0..frames);
+        }
+        let end = frames - packet.trim_end.get().min(frames as u64) as usize;
+        let start = packet.trim_start.get().min(end as u64) as usize;
+        Ok(start..end)
+    }
+
+    /// The signal specification declared by the cookie.
+    pub fn spec(&self) -> &AudioSpec {
+        &self.spec
+    }
+}
+
+impl AudioFrameDecoder for AlacFrameDecoder {
+    type Sample = i32;
+
+    fn reset(&mut self) {
+        // Each packet has its own predictors and contains all its sample data.
+    }
+
+    fn spec(&self) -> Option<&AudioSpec> {
+        Some(self.spec())
+    }
+
+    fn decode_into<O: PlanarAudioOutput<i32> + ?Sized>(
+        &mut self,
+        packet: &PacketRef<'_>,
+        output: &mut O,
+    ) -> Result<Range<usize>> {
+        self.decode_into(packet, output)
+    }
+}
+
+fn next_channel_element(bs: &mut BitReaderLtr<'_>) -> Result<u32> {
+    loop {
+        let tag = bs.read_bits_leq32(3)?;
+        match tag {
+            ALAC_ELEM_TAG_SCE | ALAC_ELEM_TAG_CPE | ALAC_ELEM_TAG_LFE => return Ok(tag),
+            ALAC_ELEM_TAG_DSE => {
+                let _tag = bs.read_bits_leq32(4)?;
+                let align = bs.read_bool()?;
+                let mut count = bs.read_bits_leq32(8)?;
+                if count == 255 {
+                    count += bs.read_bits_leq32(8)?;
+                }
+                if align {
+                    bs.realign();
+                }
+                bs.ignore_bits(8 * count)?;
+            }
+            ALAC_ELEM_TAG_FIL => {
+                let mut count = bs.read_bits_leq32(4)?;
+                if count == 15 {
+                    count = count - 1 + bs.read_bits_leq32(8)?;
+                }
+                bs.ignore_bits(8 * count)?;
+            }
+            ALAC_ELEM_TAG_END => return decode_error("alac: missing channel element"),
+            ALAC_ELEM_TAG_CCE | ALAC_ELEM_TAG_PCE => {
+                return decode_error("alac: unsupported element");
+            }
+            _ => unreachable!(),
+        }
+    }
+}
+
+/// Apple Lossless Audio Codec (ALAC) decoder.
+#[cfg(feature = "alloc")]
+pub struct AlacDecoder {
+    params: AudioCodecParameters,
+    decoder: AlacFrameDecoder,
     buf: AudioBuffer<i32>,
 }
 
+#[cfg(feature = "alloc")]
 impl AlacDecoder {
     pub fn try_new(params: &AudioCodecParameters, _opts: &AudioDecoderOptions) -> Result<Self> {
-        // Verify codec ID.
         if params.codec != CODEC_ID_ALAC {
             return unsupported_error("alac: invalid codec");
         }
-
-        // Read the config (magic cookie).
-        let cookie = if let Some(extra_data) = &params.extra_data {
-            MagicCookie::read(extra_data)?
-        }
-        else {
-            return unsupported_error("alac: missing extra data");
-        };
-
-        // Limit the frame length to a reasonable value to prevent a single, 4-byte integer
-        // value from crashing the entire application via memory exhaustion.
-        const STANDARD_FRAME_SIZE: u32 = 4096;
-        if cookie.frame_length > STANDARD_FRAME_SIZE * 16 {
-            return unsupported_error("common (alac): frame length too large");
-        }
-
-        let spec = AudioSpec::new(cookie.sample_rate, cookie.channels.clone());
-        let buf = AudioBuffer::new(spec, cookie.frame_length as usize);
-
-        let max_tail_values = min(2, cookie.num_channels) as usize * cookie.frame_length as usize;
-
-        // Update codec parameters using the cookie.
+        let extra_data =
+            params.extra_data.as_deref().ok_or(Error::Unsupported("alac: missing extra data"))?;
+        // The registry-based decoder historically returns the full untrimmed ALAC frame.
+        let decoder =
+            AlacFrameDecoder::try_new(extra_data, &AudioDecoderOptions::DEFAULT.gapless(false))?;
         let mut params = params.clone();
-        params.with_channels(cookie.channels.clone());
-        params.with_sample_rate(cookie.sample_rate);
-        params.with_bits_per_sample(u32::from(cookie.bit_depth));
-
-        Ok(AlacDecoder { params, tail_bits: vec![0; max_tail_values], buf, config: cookie })
-    }
-
-    fn decode_inner(&mut self, packet: &PacketRef<'_>) -> Result<()> {
-        let mut bs = BitReaderLtr::new(packet.data);
-
-        let channel_map = map_channels(&self.config.channels);
-        let num_channels = self.config.num_channels as usize;
-        let mut next_channel = 0;
-        let mut num_frames = 0;
-
-        // Fill the audio buffer with silence.
-        self.buf.clear();
-        self.buf.render_silence(None);
-
-        loop {
-            let tag = bs.read_bits_leq32(3)?;
-
-            match tag {
-                ALAC_ELEM_TAG_SCE | ALAC_ELEM_TAG_LFE => {
-                    let out0 = self
-                        .buf
-                        .plane_mut(channel_map[next_channel] as usize)
-                        .expect("invalid channel map");
-
-                    num_frames =
-                        decode_sce_or_cpe(&self.config, &mut bs, &mut self.tail_bits, out0, None)?;
-
-                    next_channel += 1;
-                }
-                ALAC_ELEM_TAG_CPE => {
-                    // There may only be one channel left in the output buffer, do not attempt to
-                    // decode in this case.
-                    if next_channel + 2 > num_channels {
-                        break;
-                    }
-
-                    let (out0, out1) = self
-                        .buf
-                        .plane_pair_mut(
-                            channel_map[next_channel + 0] as usize,
-                            channel_map[next_channel + 1] as usize,
-                        )
-                        .expect("invalid channel map");
-
-                    num_frames = decode_sce_or_cpe(
-                        &self.config,
-                        &mut bs,
-                        &mut self.tail_bits,
-                        out0,
-                        Some(out1),
-                    )?;
-
-                    next_channel += 2;
-                }
-                ALAC_ELEM_TAG_DSE => {
-                    let _tag = bs.read_bits_leq32(4)?;
-                    let align_flag = bs.read_bool()?;
-
-                    let count = match bs.read_bits_leq32(8)? {
-                        val @ 0..=254 => val,
-                        val @ 255 => val + bs.read_bits_leq32(8)?,
-                        _ => unreachable!(),
-                    };
-
-                    if align_flag {
-                        bs.realign();
-                    }
-
-                    bs.ignore_bits(8 * count)?;
-                }
-                ALAC_ELEM_TAG_FIL => {
-                    let count = match bs.read_bits_leq32(4)? {
-                        val @ 0..=14 => val,
-                        val @ 15 => val + bs.read_bits_leq32(8)? - 1,
-                        _ => unreachable!(),
-                    };
-
-                    bs.ignore_bits(8 * count)?;
-                }
-                ALAC_ELEM_TAG_CCE | ALAC_ELEM_TAG_PCE => {
-                    // These elements are unsupported in ALAC version 0.
-                    return decode_error("alac: unsupported element");
-                }
-                ALAC_ELEM_TAG_END => break,
-                _ => unreachable!(),
-            }
-
-            // Exit if all channels are decoded.
-            if next_channel >= num_channels {
-                break;
-            }
-        }
-
-        // Truncate the audio buffer to the number of samples of the last element.
-        self.buf.truncate(num_frames);
-
-        // The audio buffer is always signed 32-bit, but the actual bit-depth may be smaller. If
-        // the bit-depth is less-than 32, shift the final samples up.
-        let shift = 32 - self.config.bit_depth;
-
-        if shift > 0 {
-            self.buf.apply(|sample| sample << shift);
-        }
-
-        Ok(())
+        params.with_channels(decoder.spec.channels().clone());
+        params.with_sample_rate(decoder.spec.rate());
+        params.with_bits_per_sample(u32::from(decoder.config.bit_depth));
+        let buf = AudioBuffer::new(decoder.spec.clone(), decoder.max_frames());
+        Ok(Self { params, decoder, buf })
     }
 }
 
+#[cfg(feature = "alloc")]
 impl AudioDecoder for AlacDecoder {
     fn reset(&mut self) {
         // Nothing to do.
@@ -439,12 +473,15 @@ impl AudioDecoder for AlacDecoder {
     }
 
     fn decode_ref(&mut self, packet: &PacketRef<'_>) -> Result<GenericAudioBufferRef<'_>> {
-        if let Err(e) = self.decode_inner(packet) {
-            self.buf.clear();
-            Err(e)
-        }
-        else {
-            Ok(self.buf.as_generic_audio_buffer_ref())
+        match self.decoder.decode_into(packet, &mut self.buf) {
+            Ok(valid) => {
+                self.buf.truncate(valid.end);
+                Ok(self.buf.as_generic_audio_buffer_ref())
+            }
+            Err(err) => {
+                self.buf.clear();
+                Err(err)
+            }
         }
     }
 
@@ -457,6 +494,7 @@ impl AudioDecoder for AlacDecoder {
     }
 }
 
+#[cfg(feature = "alloc")]
 impl RegisterableAudioDecoder for AlacDecoder {
     fn try_registry_new(
         params: &AudioCodecParameters,
@@ -473,43 +511,43 @@ impl RegisterableAudioDecoder for AlacDecoder {
     }
 }
 
-/// Reads and decodes a SCE or CPE (if the second output channel not `None`).
-fn decode_sce_or_cpe<B: ReadBitsLtr>(
+struct Element {
+    num_samples: usize,
+    shift: u8,
+    is_uncompressed: bool,
+}
+
+impl Element {
+    fn read(config: &MagicCookie, bs: &mut BitReaderLtr<'_>) -> Result<Self> {
+        let _instance_tag = bs.read_bits_leq32(4)?;
+        if bs.read_bits_leq32(12)? != 0 {
+            return decode_error("alac: unused header bits not 0");
+        }
+        let partial = bs.read_bool()?;
+        let shift = 8 * bs.read_bits_leq32(2)? as u8;
+        let is_uncompressed = bs.read_bool()?;
+        if shift >= 24 || shift >= config.bit_depth {
+            return decode_error("alac: invalid shift value");
+        }
+        let frames = if partial { bs.read_bits_leq32(32)? } else { config.frame_length };
+        if frames > config.frame_length {
+            return decode_error("alac: frame length exceeds maximum frame length");
+        }
+        Ok(Self { num_samples: frames as usize, shift, is_uncompressed })
+    }
+}
+
+/// Decode one single-channel or channel-pair element. The destination planes are exactly
+/// as long as this element.
+fn decode_sce_or_cpe(
     config: &MagicCookie,
-    bs: &mut B,
-    tail_bits: &mut [u16],
+    bs: &mut BitReaderLtr<'_>,
+    element: &Element,
     out0: &mut [i32],
     mut out1: Option<&mut [i32]>,
-) -> Result<usize> {
-    // If the second output channel is provided, decode as a Channel Pair Element (CPE), otherwise
-    // as a Single Channel Element (SCE).
+) -> Result<()> {
     let is_cpe = out1.is_some();
-
-    // Element instance tag.
-    let _elem_instance_tag = bs.read_bits_leq32(4)?;
-
-    // Unused header bits.
-    if bs.read_bits_leq32(12)? != 0 {
-        return decode_error("alac: unused header bits not 0");
-    };
-
-    let is_partial_frame = bs.read_bool()?;
-    let shift = 8 * bs.read_bits_leq32(2)? as u8;
-    let is_uncompressed = bs.read_bool()?;
-
-    // The shift must not be >= 24-bits, or exceed the encoded bit-depth.
-    if shift >= 8 * 3 || shift >= config.bit_depth {
-        return decode_error("alac: invalid shift value");
-    }
-
-    // If this is a partial frame, then read the frame length from the element,
-    // otherwise use the frame length in the configuration.
-    let num_samples =
-        if is_partial_frame { bs.read_bits_leq32(32)? } else { config.frame_length } as usize;
-    if num_samples > config.frame_length as usize {
-        return decode_error("alac: frame length exceeds maximum frame length");
-    }
-
+    let Element { num_samples, shift, is_uncompressed } = *element;
     if !is_uncompressed {
         // The bits per sample for samples that are not rice coded. This may be less-than the
         // bit-depth if the lower sample bits will be encoded separately. If decoding a CPE, each
@@ -533,18 +571,16 @@ fn decode_sce_or_cpe<B: ReadBitsLtr>(
         let mut elem1 =
             if is_cpe { Some(ElementChannel::try_read(bs, config, bps)?) } else { None };
 
-        // If there is a shift, read and save the "tail" bits that will be appended to the predicted
-        // samples.
+        // The low-order bits precede the residuals. A second cursor can read them back
+        // directly from the packet after prediction without a per-sample scratch buffer.
+        let mut tails = bs.clone();
         if shift > 0 {
-            let num_tail_values = if is_cpe { 2 } else { 1 } * num_samples;
-
-            for val in &mut tail_bits[..num_tail_values] {
-                *val = bs.read_bits_leq32(u32::from(shift))? as u16;
-            }
+            let channels = if is_cpe { 2 } else { 1 };
+            bs.ignore_bits(u32::from(shift) * num_samples as u32 * channels)?;
         }
 
-        elem0.read_residuals(bs, &mut out0[..num_samples])?;
-        elem0.predict(&mut out0[..num_samples])?;
+        elem0.read_residuals(bs, out0)?;
+        elem0.predict(out0)?;
 
         if let Some(out1) = out1.as_mut() {
             let elem1 = match elem1.as_mut() {
@@ -552,8 +588,8 @@ fn decode_sce_or_cpe<B: ReadBitsLtr>(
                 None => return decode_error("alac: missing second channel element"),
             };
 
-            elem1.read_residuals(bs, &mut out1[..num_samples])?;
-            elem1.predict(&mut out1[..num_samples])?;
+            elem1.read_residuals(bs, out1)?;
+            elem1.predict(out1)?;
 
             if mid_side_weight != 0 {
                 // mid_side_shift should not be bigger than 31 bits as we are shifting i32 to the right
@@ -566,25 +602,16 @@ fn decode_sce_or_cpe<B: ReadBitsLtr>(
             }
         }
 
-        // If there is a shift, append the saved "tail" bits to each predicted sample.
         if shift > 0 {
-            let out0_iter = out0[..num_samples].iter_mut();
-
-            if let Some(out1) = out1.as_mut() {
-                let out1_iter = out1[..num_samples].iter_mut();
-                let tail_iter = tail_bits[..2 * num_samples].chunks_exact(2);
-
-                // For a CPE, the tail bits are interleaved.
-                for ((s0, s1), vals) in out0_iter.zip(out1_iter).zip(tail_iter) {
-                    *s0 = (*s0 << shift) | vals[0] as i32;
-                    *s1 = (*s1 << shift) | vals[1] as i32;
+            if let Some(out1) = out1.as_deref_mut() {
+                for (s0, s1) in out0.iter_mut().zip(out1) {
+                    *s0 = (*s0 << shift) | tails.read_bits_leq32(u32::from(shift))? as i32;
+                    *s1 = (*s1 << shift) | tails.read_bits_leq32(u32::from(shift))? as i32;
                 }
             }
             else {
-                let tail_iter = tail_bits[..num_samples].iter();
-
-                for (s0, &val) in out0_iter.zip(tail_iter) {
-                    *s0 = (*s0 << shift) | val as i32;
+                for s0 in &mut *out0 {
+                    *s0 = (*s0 << shift) | tails.read_bits_leq32(u32::from(shift))? as i32;
                 }
             }
         }
@@ -593,19 +620,25 @@ fn decode_sce_or_cpe<B: ReadBitsLtr>(
         // Read uncompressed samples directly from the bitstream.
         if let Some(out1) = out1.as_mut() {
             // For a CPE, the samples are interleaved.
-            for (s0, s1) in out0[..num_samples].iter_mut().zip(&mut out1[..num_samples]) {
+            for (s0, s1) in out0.iter_mut().zip(&mut **out1) {
                 *s0 = bs.read_bits_leq32_signed(u32::from(config.bit_depth))?;
                 *s1 = bs.read_bits_leq32_signed(u32::from(config.bit_depth))?;
             }
         }
         else {
-            for s0 in out0[..num_samples].iter_mut() {
+            for s0 in out0.iter_mut() {
                 *s0 = bs.read_bits_leq32_signed(u32::from(config.bit_depth))?;
             }
         }
     }
 
-    Ok(num_samples)
+    let align = 32 - config.bit_depth;
+    if align > 0 {
+        for sample in out0.iter_mut().chain(out1.into_iter().flatten()) {
+            *sample <<= align;
+        }
+    }
+    Ok(())
 }
 
 #[inline(always)]

@@ -16,10 +16,11 @@ version.workspace = true
 default = ["std"]
 
 # Enable standard-library I/O support. Disable for `no_std` (default-features = false).
-std = ["symphonia-core/std", "symphonia-common/std", "symphonia-metadata/std"]
+alloc = ["symphonia-common/alloc", "symphonia-core/alloc", "dep:log", "dep:symphonia-metadata"]
+std = ["alloc", "symphonia-core/std", "symphonia-common/std", "symphonia-metadata/std"]
 
 [dependencies]
-log = { workspace = true }
+log = { workspace = true, optional = true }
 
 [dependencies.symphonia-common]
 version = "0.6.1"
@@ -32,6 +33,7 @@ path = "../symphonia-core"
 default-features = false
 
 [dependencies.symphonia-metadata]
+optional = true
 version = "0.6.1"
 path = "../symphonia-metadata"
 default-features = false

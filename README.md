@@ -203,15 +203,21 @@ upstream's `main` regularly and work toward embedded support upstream.
 Once an upstream release supports our targets, WaveGraph can depend on it
 directly. The package rename is local to the fork.
 
-The `no_std` build requires an allocator. Select the codecs and container formats your application needs.
-For example, this configuration reads MP3, FLAC, PCM WAV and AIFF, and AAC-LC or ALAC in M4A.
+For a freestanding player, disable default features and select the audio formats to decode.
+The `dj` feature includes MP3, PCM WAV and AIFF, native FLAC, AAC-LC in ADTS or MP4,
+ALAC in MP4, and Ogg Vorbis. These paths use caller-owned packet, sample, and work buffers.
+Enable `alloc` to use the codec registry, format probe, and metadata APIs without `std`.
 
 ```toml
-[dependencies.wavegraph-symphonia]
+[dependencies.symphonia]
+package = "wavegraph-symphonia"
 git = "https://github.com/wavegraph-audio/symphonia"
 default-features = false
-features = ["mp3", "flac", "pcm", "wav", "aiff", "isomp4", "aac", "alac"]
+features = ["dj"]
 ```
+
+See [Embedded audio decoding](docs/embedded.md) for per-format features, memory ownership,
+and a streaming MP3 example.
 
 ## Tools
 

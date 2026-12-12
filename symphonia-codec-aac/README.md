@@ -22,3 +22,12 @@ Symphonia is provided under the MPL v2.0 license. Please refer to the LICENSE fi
 ## Contributing
 
 Symphonia is a free and open-source project that welcomes contributions! To get started, please read our [Contribution Guidelines](https://github.com/pdeljanov/Symphonia/blob/main/CONTRIBUTING.md).
+
+## Decoding without an allocator
+
+Disable default features to use `AacFrameDecoder` for mono or stereo 1,024-sample AAC-LC.
+`AacFrameDecoder::new()` can initialize static storage. Use `configure` with the track's
+MPEG-4 AudioSpecificConfig, or `AdtsFrameReader::configure_decoder` for an ADTS file.
+Keep the decoder across packets for overlap and noise history. Supply one 1,024-sample
+`f32` output plane per channel and use the range returned by `AudioFrameDecoder::decode_into`.
+`AdtsFrameReader` needs at most 8,184 caller-supplied bytes per compressed packet.

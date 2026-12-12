@@ -220,8 +220,14 @@ pub struct Layer2 {
 }
 
 impl Layer2 {
-    pub fn new() -> Self {
-        Self { synthesis: Default::default() }
+    pub const fn new() -> Self {
+        Self { synthesis: [const { synthesis::SynthesisState::new() }; 2] }
+    }
+
+    pub fn reset(&mut self) {
+        for state in &mut self.synthesis {
+            state.reset();
+        }
     }
 }
 

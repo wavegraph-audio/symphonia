@@ -17,11 +17,18 @@
 #![allow(clippy::needless_range_loop)]
 #![cfg_attr(not(feature = "std"), no_std)]
 
+#[cfg(feature = "alloc")]
 #[macro_use]
 extern crate alloc;
 
 mod aac;
+#[cfg(feature = "alloc")]
 mod adts;
+mod adts_frames;
 
+#[cfg(feature = "alloc")]
 pub use aac::AacDecoder;
+pub use aac::AacFrameDecoder;
+#[cfg(feature = "alloc")]
 pub use adts::AdtsReader;
+pub use adts_frames::AdtsFrameReader;

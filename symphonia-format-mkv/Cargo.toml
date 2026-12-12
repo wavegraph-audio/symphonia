@@ -26,6 +26,7 @@ once_cell = { version = "1.21", default-features = false, features = ["alloc", "
 [dependencies.symphonia-core]
 version = "0.6.1"
 path = "../symphonia-core"
+features = ["alloc"]
 default-features = false
 
 [dependencies.symphonia-common]
