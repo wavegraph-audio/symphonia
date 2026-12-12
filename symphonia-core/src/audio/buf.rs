@@ -13,11 +13,11 @@ use smallvec::SmallVec;
 
 use crate::audio::conv::FromSample;
 use crate::audio::sample::{Sample, SampleBytes};
-use crate::errors::Result;
+use crate::errors::{Result, decode_error, limit_error};
 
 use super::{
     Audio, AudioBufferBytes, AudioBytes, AudioMut, AudioSlice, AudioSliceMut, AudioSpec,
-    Interleaved, Position,
+    Interleaved, PlanarAudioOutput, Position,
 };
 use super::{AudioPlanes, AudioPlanesMut, util::*};
 
@@ -499,6 +499,34 @@ impl<S: Sample> AudioMut<S> for AudioBuffer<S> {
     {
         // Dispatch to common helper.
         copy_from_slice_interleaved(src, 0..self.num_frames, &mut self.planes);
+    }
+}
+
+impl<S: Sample> PlanarAudioOutput<S> for AudioBuffer<S> {
+    fn prepare_planes<'a>(
+        &'a mut self,
+        spec: &AudioSpec,
+        frames: usize,
+    ) -> Result<impl Iterator<Item = &'a mut [S]>>
+    where
+        S: 'a,
+    {
+        let bytes_per_frame = core::mem::size_of::<S>().checked_mul(spec.channels().count());
+        if !bytes_per_frame.is_some_and(|size| size > 0 && frames <= isize::MAX as usize / size) {
+            return limit_error("invalid output buffer dimensions");
+        }
+        if self.is_unused() {
+            *self = Self::new(spec.clone(), frames);
+        }
+        else if self.spec() != spec {
+            return decode_error("output buffer specification changed");
+        }
+        else {
+            self.grow_capacity(frames);
+        }
+        self.clear();
+        self.render_uninit(Some(frames));
+        Ok(self.iter_planes_mut())
     }
 }
 

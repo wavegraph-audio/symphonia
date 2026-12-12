@@ -131,7 +131,7 @@ pub mod default {
         #[cfg(feature = "flac")]
         pub use symphonia_bundle_flac::FlacDecoder;
         #[cfg(any(feature = "mp1", feature = "mp2", feature = "mp3"))]
-        pub use symphonia_bundle_mp3::MpaDecoder;
+        pub use symphonia_bundle_mp3::{MpaDecoder, MpaFrameDecoder};
         #[cfg(feature = "aac")]
         pub use symphonia_codec_aac::AacDecoder;
         #[cfg(feature = "adpcm")]
