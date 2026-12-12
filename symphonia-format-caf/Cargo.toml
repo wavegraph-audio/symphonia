@@ -1,5 +1,5 @@
 [package]
-name = "symphonia-format-caf"
+name = "wavegraph-symphonia-format-caf"
 description = "Pure Rust CAF demuxer (a part of project Symphonia)."
 authors = ["Ian Hobson <ian.r.hobson@gmail.com>", "Philip Deljanov <philip.deljanov@gmail.com>"]
 readme = "README.md"
@@ -12,6 +12,9 @@ repository.workspace = true
 rust-version.workspace = true
 version.workspace = true
 
+[lib]
+name = "symphonia_format_caf"
+
 [features]
 default = ["std"]
 
@@ -22,16 +25,12 @@ std = ["symphonia-core/std", "symphonia-common/std"]
 log = { workspace = true }
 
 [dependencies.symphonia-common]
-version = "0.6.1"
-path = "../symphonia-common"
+workspace = true
 features = ["alloc"]
-default-features = false
 
 [dependencies.symphonia-core]
-version = "0.6.1"
-path = "../symphonia-core"
+workspace = true
 features = ["alloc"]
-default-features = false
 
 [lints]
 workspace = true

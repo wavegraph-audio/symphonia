@@ -8,7 +8,7 @@ keywords = ["audio", "codec", "decoder", "multimedia", "media"]
 # Common package metadata located in workspace Cargo.toml.
 edition.workspace = true
 license.workspace = true
-repository = "https://github.com/wavegraph-audio/symphonia"
+repository.workspace = true
 rust-version.workspace = true
 version.workspace = true
 
@@ -141,90 +141,59 @@ exp-video-codecs = ["alloc", "symphonia-core/exp-video-codecs"]
 once_cell = { optional = true, version = "1.21", default-features = false, features = ["alloc", "race"] }
 
 [dependencies.symphonia-core]
-version = "0.6.1"
-path = "../symphonia-core"
-default-features = false
+workspace = true
 
 [dependencies.symphonia-metadata]
+workspace = true
 optional = true
-version = "0.6.1"
-path = "../symphonia-metadata"
-# Standalone crate enables all metadata formats by default.
-default-features = false
 
 [dependencies.symphonia-bundle-flac]
-version = "0.6.1"
-path = "../symphonia-bundle-flac"
+workspace = true
 optional = true
-default-features = false
 
 [dependencies.symphonia-bundle-mp3]
-version = "0.6.1"
-path = "../symphonia-bundle-mp3"
+workspace = true
 optional = true
-# Standalone crate enables all MP1, MP2, and MP3 decoders by default.
-default-features = false
 
 [dependencies.symphonia-codec-aac]
-version = "0.6.1"
-path = "../symphonia-codec-aac"
+workspace = true
 optional = true
-default-features = false
 
 [dependencies.symphonia-codec-adpcm]
-version = "0.6.1"
-path = "../symphonia-codec-adpcm"
+workspace = true
 optional = true
-default-features = false
 
 [dependencies.symphonia-codec-alac]
-version = "0.6.1"
-path = "../symphonia-codec-alac"
+workspace = true
 optional = true
-default-features = false
 
 [dependencies.symphonia-codec-pcm]
-version = "0.6.1"
-path = "../symphonia-codec-pcm"
+workspace = true
 optional = true
-default-features = false
 
 [dependencies.symphonia-codec-vorbis]
-version = "0.6.1"
-path = "../symphonia-codec-vorbis"
+workspace = true
 optional = true
-default-features = false
 
 [dependencies.symphonia-format-riff]
-version = "0.6.1"
-path = "../symphonia-format-riff"
+workspace = true
 optional = true
-# Standalone crate enables AIFF and WAVE by default.
-default-features = false
 
 [dependencies.symphonia-format-ogg]
-version = "0.6.1"
-path = "../symphonia-format-ogg"
+workspace = true
 optional = true
-default-features = false
 
 [dependencies.symphonia-format-isomp4]
-version = "0.6.1"
-path = "../symphonia-format-isomp4"
+workspace = true
 optional = true
-default-features = false
 
 [dependencies.symphonia-format-mkv]
-version = "0.6.1"
-path = "../symphonia-format-mkv"
+workspace = true
 optional = true
-default-features = false
 
 [dependencies.symphonia-format-caf]
-version = "0.6.1"
-path = "../symphonia-format-caf"
+workspace = true
 optional = true
-default-features = false
 
 [[example]]
 name = "basic-interleaved"

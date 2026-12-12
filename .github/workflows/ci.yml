@@ -51,6 +51,9 @@ jobs:
       - name: Check no_std for symphonia
         run: cargo check -p wavegraph-symphonia --target thumbv7m-none-eabi --no-default-features --features all
 
+      - name: Verify the release packages
+        run: cargo package -p 'wavegraph-symphonia*'
+
       - name: Decode DJ files without the alloc feature
         run: cargo run --manifest-path symphonia/tests/no-alloc/Cargo.toml --features dj
 
@@ -66,6 +69,14 @@ jobs:
       - name: Check alloc codecs alongside a std-enabled core
         run: cargo check -p wavegraph-symphonia --no-default-features --features all,symphonia-core/std
 
+      - name: Check the full decoder stack with minimum dependencies
+        working-directory: symphonia/tests/no-alloc
+        env:
+          RUSTFLAGS: -Dwarnings
+        run: |
+          cargo +nightly update -Z minimal-versions
+          cargo +nightly check -Z minimal-versions --features dj,symphonia/all,symphonia/std
+
       - name: Check no_std for individual crates
         run: |
           set -euo pipefail
@@ -79,23 +90,23 @@ jobs:
             fi
             cargo check -p "$package" --target "$target" --no-default-features "${args[@]}"
           done <<'EOF'
-          symphonia-core
-          symphonia-common
-          symphonia-metadata ape,id3v1,id3v2,flac,riff,vorbis
-          symphonia-bundle-flac
-          symphonia-bundle-mp3 mp1,mp2,mp3
-          symphonia-codec-aac
-          symphonia-codec-adpcm
-          symphonia-codec-alac
+          wavegraph-symphonia-core
+          wavegraph-symphonia-common
+          wavegraph-symphonia-metadata ape,id3v1,id3v2,flac,riff,vorbis
+          wavegraph-symphonia-bundle-flac
+          wavegraph-symphonia-bundle-mp3 mp1,mp2,mp3
+          wavegraph-symphonia-codec-aac
+          wavegraph-symphonia-codec-adpcm
+          wavegraph-symphonia-codec-alac
           symphonia-codec-opus
-          symphonia-codec-pcm
-          symphonia-codec-vorbis
+          wavegraph-symphonia-codec-pcm
+          wavegraph-symphonia-codec-vorbis
           symphonia-codec-wavpack
-          symphonia-format-caf
-          symphonia-format-isomp4
-          symphonia-format-mkv
-          symphonia-format-ogg
-          symphonia-format-riff aiff,wav
+          wavegraph-symphonia-format-caf
+          wavegraph-symphonia-format-isomp4
+          wavegraph-symphonia-format-mkv
+          wavegraph-symphonia-format-ogg
+          wavegraph-symphonia-format-riff aiff,wav
           EOF
 
   clippy:

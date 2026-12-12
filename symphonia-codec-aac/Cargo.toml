@@ -1,5 +1,5 @@
 [package]
-name = "symphonia-codec-aac"
+name = "wavegraph-symphonia-codec-aac"
 description = "Pure Rust AAC decoder (a part of project Symphonia)."
 authors = ["Philip Deljanov <philip.deljanov@gmail.com>", "Kostya Shishkov <kostya.shiskov@gmail.com>"]
 readme = "README.md"
@@ -11,6 +11,9 @@ license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 version.workspace = true
+
+[lib]
+name = "symphonia_codec_aac"
 
 [features]
 default = ["std"]
@@ -24,19 +27,15 @@ num-traits = { version = "0.2.19", default-features = false, features = ["libm"]
 log = { workspace = true }
 
 [dependencies.symphonia-common]
-version = "0.6.1"
-path = "../symphonia-common"
+workspace = true
 features = ["mpeg-audio-tables"]
-default-features = false
 
 [dependencies.symphonia-core]
-version = "0.6.1"
-path = "../symphonia-core"
+workspace = true
 features = ["dsp"]
-default-features = false
 
 [build-dependencies]
-symphonia-core = { version = "0.6.1", path = "../symphonia-core", default-features = false, features = ["dsp"] }
+symphonia-core = { workspace = true, features = ["dsp"] }
 libm = "0.2"
 
 [lints]

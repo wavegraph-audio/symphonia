@@ -1,11 +1,11 @@
 # Symphonia AAC Codec
 
-[<img alt="Docs.rs" src="https://img.shields.io/badge/docs.rs-symphonia_codec_aac-brightgreen?style=for-the-badge" height="22"/>](https://docs.rs/symphonia-codec-aac)
+[<img alt="Docs.rs" src="https://img.shields.io/badge/docs.rs-symphonia_codec_aac-brightgreen?style=for-the-badge" height="22"/>](https://docs.rs/wavegraph-symphonia-codec-aac)
 
 Advanced Audio Coding (AAC) decoder for Project Symphonia.
 
 > [!NOTE]
-> This crate is part of Symphonia. Please use the [`symphonia`](https://crates.io/crates/symphonia) crate instead of this one directly.
+> This crate is part of Symphonia. Please use the [`wavegraph-symphonia`](https://crates.io/crates/wavegraph-symphonia) crate instead of this one directly.
 
 ## Support
 

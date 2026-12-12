@@ -1,5 +1,5 @@
 [package]
-name = "symphonia-core"
+name = "wavegraph-symphonia-core"
 description = "Project Symphonia shared structs, traits, and features."
 authors = ["Philip Deljanov <philip.deljanov@gmail.com>"]
 readme = "README.md"
@@ -11,6 +11,9 @@ license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 version.workspace = true
+
+[lib]
+name = "symphonia_core"
 
 [features]
 default = ["std"]

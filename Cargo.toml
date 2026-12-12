@@ -15,6 +15,7 @@ members = [
     "symphonia-codec-wavpack",
     "symphonia-common",
     "symphonia-core",
+    "symphonia-format-caf",
     "symphonia-format-isomp4",
     "symphonia-format-mkv",
     "symphonia-format-ogg",
@@ -24,17 +25,35 @@ members = [
 ]
 
 [workspace.package]
-version = "0.6.1"
+version = "0.6.0"
 edition = "2024"
 rust-version = "1.85"
-repository = "https://github.com/pdeljanov/Symphonia"
+repository = "https://github.com/wavegraph-audio/symphonia"
 license = "MPL-2.0"
 license-file = "LICENSE"
 
 [workspace.dependencies]
 lazy_static = "1.4.0"
-log = { version = "0.4", default-features = false }
+log = { version = "0.4.14", default-features = false }
 smallvec = "1.13.1"
+
+# Keep upstream import names while resolving the fork on crates.io.
+symphonia = { package = "wavegraph-symphonia", version = "0.6.0", path = "symphonia" }
+symphonia-bundle-flac = { package = "wavegraph-symphonia-bundle-flac", version = "0.6.0", path = "symphonia-bundle-flac", default-features = false }
+symphonia-bundle-mp3 = { package = "wavegraph-symphonia-bundle-mp3", version = "0.6.0", path = "symphonia-bundle-mp3", default-features = false }
+symphonia-codec-aac = { package = "wavegraph-symphonia-codec-aac", version = "0.6.0", path = "symphonia-codec-aac", default-features = false }
+symphonia-codec-adpcm = { package = "wavegraph-symphonia-codec-adpcm", version = "0.6.0", path = "symphonia-codec-adpcm", default-features = false }
+symphonia-codec-alac = { package = "wavegraph-symphonia-codec-alac", version = "0.6.0", path = "symphonia-codec-alac", default-features = false }
+symphonia-codec-pcm = { package = "wavegraph-symphonia-codec-pcm", version = "0.6.0", path = "symphonia-codec-pcm", default-features = false }
+symphonia-codec-vorbis = { package = "wavegraph-symphonia-codec-vorbis", version = "0.6.0", path = "symphonia-codec-vorbis", default-features = false }
+symphonia-common = { package = "wavegraph-symphonia-common", version = "0.6.0", path = "symphonia-common", default-features = false }
+symphonia-core = { package = "wavegraph-symphonia-core", version = "0.6.0", path = "symphonia-core", default-features = false }
+symphonia-format-caf = { package = "wavegraph-symphonia-format-caf", version = "0.6.0", path = "symphonia-format-caf", default-features = false }
+symphonia-format-isomp4 = { package = "wavegraph-symphonia-format-isomp4", version = "0.6.0", path = "symphonia-format-isomp4", default-features = false }
+symphonia-format-mkv = { package = "wavegraph-symphonia-format-mkv", version = "0.6.0", path = "symphonia-format-mkv", default-features = false }
+symphonia-format-ogg = { package = "wavegraph-symphonia-format-ogg", version = "0.6.0", path = "symphonia-format-ogg", default-features = false }
+symphonia-format-riff = { package = "wavegraph-symphonia-format-riff", version = "0.6.0", path = "symphonia-format-riff", default-features = false }
+symphonia-metadata = { package = "wavegraph-symphonia-metadata", version = "0.6.0", path = "symphonia-metadata", default-features = false }
 
 # cargo-features = ["profile-rustflags"]
 

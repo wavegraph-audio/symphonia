@@ -1,5 +1,5 @@
 [package]
-name = "symphonia-common"
+name = "wavegraph-symphonia-common"
 description = "Project Symphonia utilities for codecs and formats."
 authors = ["Philip Deljanov <philip.deljanov@gmail.com>"]
 readme = "README.md"
@@ -11,6 +11,9 @@ license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 version.workspace = true
+
+[lib]
+name = "symphonia_common"
 
 [features]
 default = ["std"]
@@ -24,9 +27,7 @@ mpeg-audio-tables = ["dep:libm"]
 log = { workspace = true, optional = true }
 
 [dependencies.symphonia-core]
-version = "0.6.1"
-path = "../symphonia-core"
-default-features = false
+workspace = true
 
 [build-dependencies]
 libm = { version = "0.2", optional = true }

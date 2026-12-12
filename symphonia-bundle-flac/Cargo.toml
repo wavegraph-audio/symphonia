@@ -1,5 +1,5 @@
 [package]
-name = "symphonia-bundle-flac"
+name = "wavegraph-symphonia-bundle-flac"
 description = "Pure Rust FLAC demuxer and decoder (a part of project Symphonia)."
 authors = ["Philip Deljanov <philip.deljanov@gmail.com>"]
 readme = "README.md"
@@ -11,6 +11,9 @@ license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 version.workspace = true
+
+[lib]
+name = "symphonia_bundle_flac"
 
 [features]
 default = ["std"]
@@ -25,20 +28,14 @@ std = ["alloc", "symphonia-core/std", "symphonia-common/std", "symphonia-metadat
 log = { workspace = true, optional = true }
 
 [dependencies.symphonia-common]
-version = "0.6.1"
-path = "../symphonia-common"
-default-features = false
+workspace = true
 
 [dependencies.symphonia-core]
-version = "0.6.1"
-path = "../symphonia-core"
-default-features = false
+workspace = true
 
 [dependencies.symphonia-metadata]
+workspace = true
 optional = true
-version = "0.6.1"
-path = "../symphonia-metadata"
-default-features = false
 features = ["flac"]
 
 [lints]

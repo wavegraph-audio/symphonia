@@ -1,7 +1,7 @@
 The [WaveGraph fork of Symphonia](https://github.com/wavegraph-audio/symphonia) is packaged as `wavegraph-symphonia`. Its Rust import path is `symphonia`.
 
 <div align="center">
-<h1>Symphonia</h1>
+<h1>WaveGraph Symphonia</h1>
 
 <!--
 <p>
@@ -9,12 +9,12 @@ The [WaveGraph fork of Symphonia](https://github.com/wavegraph-audio/symphonia) 
 </p>
 -->
 
-[<img alt="Crates.io" src="https://img.shields.io/crates/v/symphonia?style=for-the-badge" height="22"/>](https://crates.io/crates/symphonia)
-[<img alt="Docs.rs" src="https://img.shields.io/badge/docs.rs-symphonia-brightgreen?style=for-the-badge" height="22"/>](https://docs.rs/symphonia)
-[<img alt="GitHub Actions Status" src="https://img.shields.io/github/actions/workflow/status/pdeljanov/symphonia/ci.yml?branch=main&style=for-the-badge" height="22"/>](https://github.com/pdeljanov/Symphonia/actions/workflows/ci.yml)
-[<img alt="Deps.rs" src="https://deps.rs/repo/github/pdeljanov/symphonia/status.svg?style=for-the-badge" height="22"/>](https://deps.rs/repo/github/pdeljanov/symphonia)
-[<img alt="Crates.io MSRV" src="https://img.shields.io/crates/msrv/symphonia?style=for-the-badge" height="22"/>](https://blog.rust-lang.org/2025/02/20/Rust-1.85.0/)
-[<img alt="MPL License" src="https://img.shields.io/crates/l/symphonia?style=for-the-badge" height="22"/>](https://www.mozilla.org/en-US/MPL/2.0/)
+[<img alt="Crates.io" src="https://img.shields.io/crates/v/wavegraph-symphonia?style=for-the-badge" height="22"/>](https://crates.io/crates/wavegraph-symphonia)
+[<img alt="Docs.rs" src="https://img.shields.io/badge/docs.rs-wavegraph--symphonia-brightgreen?style=for-the-badge" height="22"/>](https://docs.rs/wavegraph-symphonia)
+[<img alt="GitHub Actions Status" src="https://img.shields.io/github/actions/workflow/status/wavegraph-audio/symphonia/ci.yml?branch=main&style=for-the-badge" height="22"/>](https://github.com/wavegraph-audio/symphonia/actions/workflows/ci.yml)
+[<img alt="Deps.rs" src="https://deps.rs/repo/github/wavegraph-audio/symphonia/status.svg?style=for-the-badge" height="22"/>](https://deps.rs/repo/github/wavegraph-audio/symphonia)
+[<img alt="Crates.io MSRV" src="https://img.shields.io/crates/msrv/wavegraph-symphonia?style=for-the-badge" height="22"/>](https://blog.rust-lang.org/2025/02/20/Rust-1.85.0/)
+[<img alt="MPL License" src="https://img.shields.io/crates/l/wavegraph-symphonia?style=for-the-badge" height="22"/>](https://www.mozilla.org/en-US/MPL/2.0/)
 
 <p>
     <strong>
@@ -24,11 +24,11 @@ The [WaveGraph fork of Symphonia](https://github.com/wavegraph-audio/symphonia) 
 
 <p>
     <h3>
-        <a href="https://github.com/pdeljanov/Symphonia/blob/main/GETTING_STARTED.md">Getting Started</a>
+        <a href="https://github.com/wavegraph-audio/symphonia/blob/main/GETTING_STARTED.md">Getting Started</a>
         <span> · </span>
-        <a href="https://docs.rs/symphonia">Documentation</a>
+        <a href="https://docs.rs/wavegraph-symphonia">Documentation</a>
         <span> · </span>
-        <a href="https://github.com/pdeljanov/Symphonia/tree/main/symphonia/examples">Examples</a>
+        <a href="https://github.com/wavegraph-audio/symphonia/tree/main/symphonia/examples">Examples</a>
         <span> · </span>
         <a href="https://github.com/pdeljanov/Symphonia/blob/main/BENCHMARKS.md">Benchmarks</a>
     </h3>
@@ -42,6 +42,15 @@ The [WaveGraph fork of Symphonia](https://github.com/wavegraph-audio/symphonia) 
 Disable default features and enable `mp3` for a freestanding MP3 player, or `dj` for the
 WaveGraph DJ file formats. The packet readers and frame decoders use caller-provided
 storage. The `alloc` feature enables the format probe and codec registry on `no_std` targets.
+
+```toml
+[dependencies.symphonia]
+package = "wavegraph-symphonia"
+version = "0.6"
+default-features = false
+features = ["dj"]
+```
+
 See the [embedded guide](https://github.com/wavegraph-audio/symphonia/blob/main/docs/embedded.md).
 
 ## Features
@@ -94,11 +103,11 @@ A status of *Excellent* is only assigned after the feature passes all compliance
 
 \* Gapless playback requires support from both the demuxer and decoder.
 
-[`symphonia-format-caf`]: https://crates.io/crates/symphonia-format-caf
-[`symphonia-format-isomp4`]: https://crates.io/crates/symphonia-format-isomp4
-[`symphonia-format-mkv`]: https://crates.io/crates/symphonia-format-mkv
-[`symphonia-format-ogg`]: https://crates.io/crates/symphonia-format-ogg
-[`symphonia-format-riff`]: https://crates.io/crates/symphonia-format-riff
+[`symphonia-format-caf`]: https://crates.io/crates/wavegraph-symphonia-format-caf
+[`symphonia-format-isomp4`]: https://crates.io/crates/wavegraph-symphonia-format-isomp4
+[`symphonia-format-mkv`]: https://crates.io/crates/wavegraph-symphonia-format-mkv
+[`symphonia-format-ogg`]: https://crates.io/crates/wavegraph-symphonia-format-ogg
+[`symphonia-format-riff`]: https://crates.io/crates/wavegraph-symphonia-format-riff
 
 > [!TIP]
 > All formats can be enabled with the `all-formats` feature flag.
@@ -119,13 +128,13 @@ A status of *Excellent* is only assigned after the feature passes all compliance
 
 A `symphonia-bundle-*` package is a combination of a decoder and a native demuxer.
 
-[`symphonia-codec-aac`]: https://crates.io/crates/symphonia-codec-aac
-[`symphonia-codec-adpcm`]: https://crates.io/crates/symphonia-codec-adpcm
-[`symphonia-codec-alac`]: https://crates.io/crates/symphonia-codec-alac
-[`symphonia-bundle-flac`]: https://crates.io/crates/symphonia-bundle-flac
-[`symphonia-bundle-mp3`]: https://crates.io/crates/symphonia-bundle-mp3
-[`symphonia-codec-pcm`]: https://crates.io/crates/symphonia-codec-pcm
-[`symphonia-codec-vorbis`]: https://crates.io/crates/symphonia-codec-vorbis
+[`symphonia-codec-aac`]: https://crates.io/crates/wavegraph-symphonia-codec-aac
+[`symphonia-codec-adpcm`]: https://crates.io/crates/wavegraph-symphonia-codec-adpcm
+[`symphonia-codec-alac`]: https://crates.io/crates/wavegraph-symphonia-codec-alac
+[`symphonia-bundle-flac`]: https://crates.io/crates/wavegraph-symphonia-bundle-flac
+[`symphonia-bundle-mp3`]: https://crates.io/crates/wavegraph-symphonia-bundle-mp3
+[`symphonia-codec-pcm`]: https://crates.io/crates/wavegraph-symphonia-codec-pcm
+[`symphonia-codec-vorbis`]: https://crates.io/crates/wavegraph-symphonia-codec-vorbis
 
 > [!TIP]
 > All codecs can be enabled with the `all-codecs` feature flag. Similarly, all MPEG audio codecs can be enabled with the `mpa` feature flag.
@@ -152,7 +161,7 @@ For metadata formats that are standalone and not part of the media container, a 
 
 ### Third-party Demuxers and Decoders
 
-Symphonia is a designed around a modular framework that allows the registration of third-party demuxers and decoders. This table provides a list of crates that implement such components.
+Third-party demuxers and decoders can register with the fork when they implement the traits from `wavegraph-symphonia-core`. The adapters below target upstream Symphonia.
 
 > [!IMPORTANT]
 > This is not an endorsement of the quality, safety, or performance of these implementations. Please exercise your own judgement.
@@ -195,7 +204,7 @@ All SIMD optimizations are enabled by default. SIMD support will pull in the `ru
 
 ## Examples
 
-Basic usage examples may be found [`here`](https://github.com/pdeljanov/Symphonia/tree/main/symphonia/examples).
+Basic usage examples may be found [`here`](https://github.com/wavegraph-audio/symphonia/tree/main/symphonia/examples).
 
 For a more complete application, see [`symphonia-play`](https://github.com/pdeljanov/Symphonia/blob/main/symphonia-play), a simple music player.
 

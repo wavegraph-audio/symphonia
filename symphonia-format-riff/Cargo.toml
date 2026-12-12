@@ -1,5 +1,5 @@
 [package]
-name = "symphonia-format-riff"
+name = "wavegraph-symphonia-format-riff"
 description = "Pure Rust RIFF demuxer (a part of project Symphonia)."
 authors = ["Philip Deljanov <philip.deljanov@gmail.com>", "dedobbin <dedobbindedobbin@gmail.com>"]
 readme = "README.md"
@@ -11,6 +11,9 @@ license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 version.workspace = true
+
+[lib]
+name = "symphonia_format_riff"
 
 [features]
 default = ["std", "aiff", "wav"]
@@ -27,21 +30,15 @@ extended = { version = "0.2.0", optional = true }
 log = { workspace = true, optional = true }
 
 [dependencies.symphonia-core]
-version = "0.6.1"
-path = "../symphonia-core"
-default-features = false
+workspace = true
 
 [dependencies.symphonia-metadata]
+workspace = true
 optional = true
-version = "0.6.1"
-path = "../symphonia-metadata"
-default-features = false
 features = []
 
 [dev-dependencies.symphonia-codec-pcm]
-path = "../symphonia-codec-pcm"
-version = "0.6.1"
-default-features = false
+workspace = true
 
 [lints]
 workspace = true

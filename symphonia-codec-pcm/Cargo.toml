@@ -1,5 +1,5 @@
 [package]
-name = "symphonia-codec-pcm"
+name = "wavegraph-symphonia-codec-pcm"
 description = "Pure Rust PCM audio decoder (a part of project Symphonia)."
 authors = ["Philip Deljanov <philip.deljanov@gmail.com>"]
 readme = "README.md"
@@ -12,6 +12,9 @@ repository.workspace = true
 rust-version.workspace = true
 version.workspace = true
 
+[lib]
+name = "symphonia_codec_pcm"
+
 [features]
 default = ["std"]
 
@@ -20,9 +23,7 @@ alloc = ["symphonia-core/alloc"]
 std = ["alloc", "symphonia-core/std"]
 
 [dependencies.symphonia-core]
-version = "0.6.1"
-path = "../symphonia-core"
-default-features = false
+workspace = true
 
 [lints]
 workspace = true
