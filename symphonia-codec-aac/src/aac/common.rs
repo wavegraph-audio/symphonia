@@ -82,7 +82,7 @@ pub struct Lcg {
 }
 
 impl Lcg {
-    pub fn new(state: u32) -> Self {
+    pub const fn new(state: u32) -> Self {
         Lcg { state }
     }
 
@@ -102,6 +102,8 @@ pub struct GASubbandInfo {
 }
 
 impl GASubbandInfo {
+    pub const DEFAULT: Self = AAC_SUBBAND_INFO[0];
+
     pub fn find(srate: u32) -> GASubbandInfo {
         for sbi in AAC_SUBBAND_INFO.iter() {
             if srate >= sbi.min_srate {

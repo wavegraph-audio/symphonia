@@ -15,10 +15,11 @@
 #![allow(clippy::manual_range_contains)]
 
 #[macro_use]
+#[cfg(feature = "alloc")]
 extern crate alloc;
 
 /// Collection types used by the no_std build.
-#[cfg(not(feature = "std"))]
+#[cfg(feature = "alloc")]
 #[doc(hidden)]
 pub mod collections {
     pub use hashbrown::{HashMap, HashSet};
@@ -28,13 +29,18 @@ pub mod audio;
 pub mod checksum;
 pub mod codecs;
 pub mod common;
+#[cfg(feature = "dsp")]
 pub mod dsp;
 pub mod errors;
+#[cfg(feature = "alloc")]
 pub mod formats;
 pub mod io;
+#[cfg(feature = "alloc")]
 pub mod meta;
 pub mod packet;
+#[cfg(feature = "alloc")]
 pub mod subtitle;
 pub mod units;
 pub mod util;
+#[cfg(feature = "alloc")]
 pub mod video;

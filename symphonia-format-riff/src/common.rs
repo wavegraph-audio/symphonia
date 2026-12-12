@@ -13,9 +13,10 @@ use core::marker::PhantomData;
 use core::num::NonZero;
 
 use symphonia_core::audio::Channels;
+#[cfg(feature = "wav")]
+use symphonia_core::codecs::audio::well_known::{CODEC_ID_ADPCM_IMA_WAV, CODEC_ID_ADPCM_MS};
 use symphonia_core::codecs::audio::well_known::{
-    CODEC_ID_ADPCM_IMA_WAV, CODEC_ID_ADPCM_MS, CODEC_ID_PCM_F32BE, CODEC_ID_PCM_F32LE,
-    CODEC_ID_PCM_F64BE, CODEC_ID_PCM_F64LE,
+    CODEC_ID_PCM_F32BE, CODEC_ID_PCM_F32LE, CODEC_ID_PCM_F64BE, CODEC_ID_PCM_F64LE,
 };
 use symphonia_core::codecs::audio::{AudioCodecId, AudioCodecParameters};
 use symphonia_core::errors::{Result, decode_error};
@@ -25,7 +26,9 @@ use symphonia_core::io::{MediaSourceStream, ReadBytes};
 use log::{debug, info};
 
 pub enum ByteOrder {
+    #[cfg(feature = "wav")]
     LittleEndian,
+    #[cfg(feature = "aiff")]
     BigEndian,
 }
 
@@ -39,8 +42,10 @@ pub trait ParseChunkTag: Sized {
     fn parse_tag(tag: [u8; 4], len: u32) -> Option<Self>;
 }
 
+#[cfg(feature = "wav")]
 pub enum NullChunks {}
 
+#[cfg(feature = "wav")]
 impl ParseChunkTag for NullChunks {
     fn parse_tag(_tag: [u8; 4], _len: u32) -> Option<Self> {
         None
@@ -92,7 +97,9 @@ impl<T: ParseChunkTag> ChunksReader<T> {
             let tag = reader.read_quad_bytes()?;
 
             let chunk_len = match self.byte_order {
+                #[cfg(feature = "wav")]
                 ByteOrder::LittleEndian => reader.read_u32()?,
+                #[cfg(feature = "aiff")]
                 ByteOrder::BigEndian => reader.read_be_u32()?,
             };
 
@@ -129,6 +136,7 @@ impl<T: ParseChunkTag> ChunksReader<T> {
             }
         }
     }
+    #[cfg(feature = "wav")]
     pub fn finish<B: ReadBytes>(&mut self, reader: &mut B) -> Result<()> {
         // If data is remaining in the parent chunk, skip it.
         if let Some(parent_len) = self.len {
@@ -154,6 +162,7 @@ pub trait ParseChunk: Sized {
     fn parse<B: ReadBytes>(reader: &mut B, tag: [u8; 4], len: u32) -> Result<Self>;
 
     /// Parse the chunk and discard any unread data in the chunk.
+    #[cfg(feature = "aiff")]
     fn parse_and_skip_unread<B: ReadBytes>(reader: &mut B, tag: [u8; 4], len: u32) -> Result<Self> {
         let pos = reader.pos();
         let result = Self::parse(reader, tag, len);
@@ -186,6 +195,7 @@ impl<P: ParseChunk> ChunkParser<P> {
         P::parse(reader, self.tag, self.len)
     }
 
+    #[cfg(feature = "aiff")]
     pub fn parse_and_skip_unread<B: ReadBytes>(&self, reader: &mut B) -> Result<P> {
         P::parse_and_skip_unread(reader, self.tag, self.len)
     }
@@ -193,8 +203,10 @@ impl<P: ParseChunk> ChunkParser<P> {
 
 pub enum FormatData {
     Pcm(FormatPcm),
+    #[cfg(feature = "wav")]
     Adpcm(FormatAdpcm),
     IeeeFloat(FormatIeeeFloat),
+    #[cfg(feature = "wav")]
     Extensible(FormatExtensible),
     ALaw(FormatALaw),
     MuLaw(FormatMuLaw),
@@ -219,6 +231,7 @@ impl FormatPcm {
     }
 }
 
+#[cfg(feature = "wav")]
 pub struct FormatAdpcm {
     pub block_align: u16,
     /// The number of bits per sample. At the moment only 4bit is supported.
@@ -229,6 +242,7 @@ pub struct FormatAdpcm {
     pub codec: AudioCodecId,
 }
 
+#[cfg(feature = "wav")]
 impl FormatAdpcm {
     pub fn make_packet_info(&self) -> Result<PacketInfo> {
         let num_channels = self.channels.count() as u16;
@@ -278,6 +292,7 @@ impl FormatIeeeFloat {
     }
 }
 
+#[cfg(feature = "wav")]
 pub struct FormatExtensible {
     /// The number of bits per sample as written. This value is always a multiple of 8-bits.
     pub bits_per_sample: u16,
@@ -292,6 +307,7 @@ pub struct FormatExtensible {
     pub codec: AudioCodecId,
 }
 
+#[cfg(feature = "wav")]
 impl FormatExtensible {
     pub fn make_packet_info(&self) -> Result<PacketInfo> {
         // NOTE: This is only valid for compressed sub-types.
@@ -337,6 +353,7 @@ pub struct PacketInfo {
 }
 
 impl PacketInfo {
+    #[cfg(feature = "wav")]
     pub fn with_blocks(block_size: u16, frames_per_block: u64) -> Result<Self> {
         // Frames/block must be non-zero.
         let frames_per_block = match NonZero::new(frames_per_block) {
@@ -448,12 +465,14 @@ pub fn append_format_params(
                 .with_bits_per_sample(u32::from(pcm.valid_bits_per_sample))
                 .with_channels(pcm.channels);
         }
+        #[cfg(feature = "wav")]
         FormatData::Adpcm(adpcm) => {
             codec_params.for_codec(adpcm.codec).with_channels(adpcm.channels);
         }
         FormatData::IeeeFloat(ieee) => {
             codec_params.for_codec(ieee.codec).with_channels(ieee.channels);
         }
+        #[cfg(feature = "wav")]
         FormatData::Extensible(ext) => {
             codec_params
                 .for_codec(ext.codec)

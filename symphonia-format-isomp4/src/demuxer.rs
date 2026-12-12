@@ -23,11 +23,8 @@ use alloc::{boxed::Box, sync::Arc, vec::Vec};
 use core::num::NonZero;
 #[cfg(feature = "std")]
 use std::collections::HashMap;
-#[cfg(feature = "std")]
-use std::io::{Seek, SeekFrom};
 #[cfg(not(feature = "std"))]
 use symphonia_core::collections::HashMap;
-#[cfg(not(feature = "std"))]
 use symphonia_core::io::SeekFrom;
 
 use crate::atoms::{AtomError, AtomIterator, AtomType, ReadAtom};
@@ -172,8 +169,8 @@ impl<'s> IsoMp4Reader<'s> {
         // Get the total length of the stream, if possible.
         let total_len = if is_seekable {
             let pos = mss.pos();
-            let len = mss.seek(SeekFrom::End(0))?;
-            mss.seek(SeekFrom::Start(pos))?;
+            let len = mss.seek_stream(SeekFrom::End(0))?;
+            mss.seek_stream(SeekFrom::Start(pos))?;
             info!("stream is seekable with len={len} bytes.");
             Some(len)
         }
@@ -266,7 +263,7 @@ impl<'s> IsoMp4Reader<'s> {
         // unplayable.
         if is_seekable && it.pending().is_none() {
             let mut mss = it.into_inner();
-            mss.seek(SeekFrom::Start(0))?;
+            mss.seek_stream(SeekFrom::Start(0))?;
 
             it = AtomIterator::new(mss, total_len);
 

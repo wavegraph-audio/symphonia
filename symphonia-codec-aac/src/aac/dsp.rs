@@ -11,43 +11,24 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-use symphonia_core::dsp::mdct::Imdct;
+use symphonia_core::dsp::{complex::Complex, mdct::imdct_with_scratch};
 
 use crate::aac::common::*;
-use crate::aac::window::*;
+use crate::aac::tables::*;
 
 const SHORT_WIN_POINT0: usize = 512 - 64;
 const SHORT_WIN_POINT1: usize = 512 + 64;
 
 pub struct Dsp {
-    kbd_long_win: [f32; 1024],
-    kbd_short_win: [f32; 128],
-    sine_long_win: [f32; 1024],
-    sine_short_win: [f32; 128],
-    imdct_long: Imdct,
-    imdct_short: Imdct,
+    scratch: [Complex<f32>; 512],
     pcm_long: [f32; 2048],
     pcm_short: [f32; 1152],
 }
 
 impl Dsp {
-    pub fn new() -> Self {
-        let mut kbd_long_win: [f32; 1024] = [0.0; 1024];
-        let mut kbd_short_win: [f32; 128] = [0.0; 128];
-        generate_window(WindowType::KaiserBessel(4.0), 1.0, 1024, true, &mut kbd_long_win);
-        generate_window(WindowType::KaiserBessel(6.0), 1.0, 128, true, &mut kbd_short_win);
-        let mut sine_long_win: [f32; 1024] = [0.0; 1024];
-        let mut sine_short_win: [f32; 128] = [0.0; 128];
-        generate_window(WindowType::Sine, 1.0, 1024, true, &mut sine_long_win);
-        generate_window(WindowType::Sine, 1.0, 128, true, &mut sine_short_win);
-
+    pub const fn new() -> Self {
         Self {
-            kbd_long_win,
-            kbd_short_win,
-            sine_long_win,
-            sine_short_win,
-            imdct_long: Imdct::new_scaled(1024, 1.0 / 2048.0),
-            imdct_short: Imdct::new_scaled(128, 1.0 / 256.0),
+            scratch: [Complex::new(0.0, 0.0); 512],
             pcm_long: [0.0; 2048],
             pcm_short: [0.0; 1152],
         }
@@ -64,22 +45,35 @@ impl Dsp {
         dst: &mut [f32],
     ) {
         let (long_win, short_win) = match window_shape {
-            true => (&self.kbd_long_win, &self.kbd_short_win),
-            false => (&self.sine_long_win, &self.sine_short_win),
+            true => (&KBD_LONG, &KBD_SHORT),
+            false => (&SINE_LONG, &SINE_SHORT),
         };
 
         let (prev_long_win, prev_short_win) = match prev_window_shape {
-            true => (&self.kbd_long_win, &self.kbd_short_win),
-            false => (&self.sine_long_win, &self.sine_short_win),
+            true => (&KBD_LONG, &KBD_SHORT),
+            false => (&SINE_LONG, &SINE_SHORT),
         };
 
         // Inverse MDCT
         if seq != EIGHT_SHORT_SEQUENCE {
-            self.imdct_long.imdct(coeffs, &mut self.pcm_long);
+            imdct_with_scratch(
+                coeffs,
+                &mut self.pcm_long,
+                &mut self.scratch,
+                &ROTATIONS_LONG,
+                &FFT_ROOTS,
+            );
         }
         else {
-            for (ain, aout) in coeffs.chunks_exact(128).zip(self.pcm_long.chunks_exact_mut(256)) {
-                self.imdct_short.imdct(ain, aout);
+            for (spectrum, pcm) in coeffs.chunks_exact(128).zip(self.pcm_long.chunks_exact_mut(256))
+            {
+                imdct_with_scratch(
+                    spectrum,
+                    pcm,
+                    &mut self.scratch[..64],
+                    &ROTATIONS_SHORT,
+                    &FFT_ROOTS,
+                );
             }
 
             // Zero the eight short sequence buffer.

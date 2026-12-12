@@ -51,6 +51,21 @@ jobs:
       - name: Check no_std for symphonia
         run: cargo check -p wavegraph-symphonia --target thumbv7m-none-eabi --no-default-features --features all
 
+      - name: Decode DJ files without the alloc feature
+        run: cargo run --manifest-path symphonia/tests/no-alloc/Cargo.toml --features dj
+
+      - name: Link DJ decoding with a core-only target sysroot
+        env:
+          RUSTFLAGS: -C link-arg=--entry=_start
+        run: |
+          rustup toolchain install nightly --profile minimal --component rust-src
+          cargo +nightly build --manifest-path symphonia/tests/no-alloc/Cargo.toml \
+            --features dj --release --target thumbv7m-none-eabi \
+            -Zbuild-std=core,compiler_builtins -Zbuild-std-features=compiler-builtins-mem
+
+      - name: Check alloc codecs alongside a std-enabled core
+        run: cargo check -p wavegraph-symphonia --no-default-features --features all,symphonia-core/std
+
       - name: Check no_std for individual crates
         run: |
           set -euo pipefail

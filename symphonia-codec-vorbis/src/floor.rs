@@ -5,21 +5,18 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+#[cfg(feature = "alloc")]
 use alloc::boxed::Box;
+#[cfg(feature = "alloc")]
 use alloc::vec::Vec;
 use core::cmp::min;
 
-#[cfg(feature = "std")]
-use std::collections::HashSet;
-#[cfg(not(feature = "std"))]
-use symphonia_core::collections::HashSet;
-
-#[cfg(not(feature = "std"))]
 use num_traits::float::Float;
 
 use symphonia_core::errors::{Error, Result, decode_error};
 use symphonia_core::io::{BitReaderRtl, ReadBitsRtl, is_end_of_bitstream};
 
+#[cfg(feature = "alloc")]
 use super::codebook::VorbisCodebook;
 use super::common::*;
 
@@ -119,12 +116,8 @@ macro_rules! try_or_ret {
     };
 }
 
-pub trait Floor: Send + Sync {
-    fn read_channel(
-        &mut self,
-        bs: &mut BitReaderRtl<'_>,
-        codebooks: &[VorbisCodebook],
-    ) -> Result<()>;
+pub trait Floor<B: Books + ?Sized>: Send + Sync {
+    fn read_channel(&mut self, bs: &mut BitReaderRtl<'_>, codebooks: &B) -> Result<()>;
     fn is_unused(&self) -> bool;
     fn synthesis(&mut self, bs_exp: u8, floor: &mut [f32]) -> Result<()>;
 }
@@ -140,9 +133,9 @@ struct Floor0Setup {
     // The block size of the short Bark map.
     floor0_map_short_bs_exp: u8,
     // Pre-computed Bark map for short blocks.
-    floor0_map_short: Vec<i32>,
+    floor0_map_short: BarkMap,
     // Pre-computed Bark map for long blocks.
-    floor0_map_long: Vec<i32>,
+    floor0_map_long: BarkMap,
 }
 
 #[derive(Debug)]
@@ -154,23 +147,23 @@ pub struct Floor0 {
 }
 
 impl Floor0 {
+    #[cfg(feature = "alloc")]
     pub fn try_read(
         bs: &mut BitReaderRtl<'_>,
         bs0_exp: u8,
         bs1_exp: u8,
         max_codebook: u8,
-    ) -> Result<Box<dyn Floor>> {
-        let setup = Self::read_setup(bs, bs0_exp, bs1_exp, max_codebook)?;
-
-        Ok(Box::new(Floor0 { setup, is_unused: false, amplitude: 0, coeffs: [0.0; 256] }))
+    ) -> Result<Box<dyn Floor<[VorbisCodebook]>>> {
+        Ok(Box::new(Self::read(bs, bs0_exp, bs1_exp, usize::from(max_codebook), true)?))
     }
 
-    fn read_setup(
+    pub(super) fn read(
         bs: &mut BitReaderRtl<'_>,
         bs0_exp: u8,
         bs1_exp: u8,
-        max_codebook: u8,
-    ) -> Result<Floor0Setup> {
+        max_codebook: usize,
+        cache: bool,
+    ) -> Result<Self> {
         let floor0_order = bs.read_bits_leq32(8)? as u8;
         let floor0_rate = bs.read_bits_leq32(16)? as u16;
         let floor0_bark_map_size = bs.read_bits_leq32(16)? as u16;
@@ -184,14 +177,19 @@ impl Floor0 {
         for book in &mut floor0_book_list[..end] {
             *book = bs.read_bits_leq32(8)? as u8;
 
-            if *book >= max_codebook {
+            if usize::from(*book) >= max_codebook {
                 return decode_error("vorbis: floor0, invalid codebook number");
             }
         }
 
         // Pre-compute the Bark-scale maps.
-        let floor0_map_short = bark_map(1 << (bs0_exp - 1), floor0_rate, floor0_bark_map_size);
-        let floor0_map_long = bark_map(1 << (bs1_exp - 1), floor0_rate, floor0_bark_map_size);
+        if floor0_rate == 0 || floor0_bark_map_size == 0 {
+            return decode_error("vorbis: invalid bark map");
+        }
+        let floor0_map_short =
+            BarkMap::new(1 << (bs0_exp - 1), floor0_rate, floor0_bark_map_size, cache);
+        let floor0_map_long =
+            BarkMap::new(1 << (bs1_exp - 1), floor0_rate, floor0_bark_map_size, cache);
 
         let floor_type0 = Floor0Setup {
             floor0_order,
@@ -205,16 +203,12 @@ impl Floor0 {
             floor0_map_long,
         };
 
-        Ok(floor_type0)
+        Ok(Self { setup: floor_type0, is_unused: false, amplitude: 0, coeffs: [0.0; 256] })
     }
 }
 
-impl Floor for Floor0 {
-    fn read_channel(
-        &mut self,
-        bs: &mut BitReaderRtl<'_>,
-        codebooks: &[VorbisCodebook],
-    ) -> Result<()> {
+impl<B: Books + ?Sized> Floor<B> for Floor0 {
+    fn read_channel(&mut self, bs: &mut BitReaderRtl<'_>, codebooks: &B) -> Result<()> {
         // Assume the floor is unused until it is decoded successfully.
         self.is_unused = true;
 
@@ -228,6 +222,9 @@ impl Floor for Floor0 {
             let floor_book_idx = io_try_or_ret!(bs.read_bits_leq32(floor_book_idx_bits)) as usize;
 
             // Get the actual codebook index from the floor's codebook list.
+            if floor_book_idx >= usize::from(self.setup.floor0_number_of_books) {
+                return decode_error("vorbis: invalid floor0 book index");
+            }
             let codebook_idx = self.setup.floor0_book_list[floor_book_idx] as usize;
 
             if codebook_idx >= codebooks.len() {
@@ -235,7 +232,7 @@ impl Floor for Floor0 {
             }
 
             // Get the codebook for this floor.
-            let codebook = &codebooks[codebook_idx];
+            let codebook = codebooks.book(codebook_idx);
 
             let order = usize::from(self.setup.floor0_order);
             let mut i = 0;
@@ -245,7 +242,8 @@ impl Floor for Floor0 {
                 let i0 = i;
 
                 // Read and obtain the VQ vector from the codebook.
-                let vq = try_or_ret!(codebook.read_vq(bs));
+                let mut scratch = [0.0; 32];
+                let vq = try_or_ret!(codebook.vector(bs, &mut scratch));
 
                 // The VQ vector may be much larger (up-to 65535 scalars) than the remaining number
                 // of coefficients (up-to 255 scalars). Cap the amount of coefficients to be
@@ -298,10 +296,10 @@ impl Floor for Floor0 {
         let mut i = 0;
 
         loop {
-            let iter_cond = map[i];
+            let iter_cond = map.at(i);
 
             let omega = omega_step * iter_cond as f32;
-            let cos_omega = omega.cos();
+            let cos_omega = Float::cos(omega);
             let two_cos_omega = 2.0 * cos_omega;
 
             let mut p = 1.0;
@@ -343,8 +341,8 @@ impl Floor for Floor0 {
             );
 
             // Fill in the floor values where the map value is the same.
-            for (floor, &map) in floor[i..n].iter_mut().zip(&map[i..n]) {
-                if map != iter_cond {
+            for floor in &mut floor[i..n] {
+                if map.at(i) != iter_cond {
                     break;
                 }
 
@@ -367,22 +365,43 @@ fn bark(x: f64) -> f64 {
     (13.1 * (0.00074 * x).atan()) + (2.24 * (0.0000000185 * x * x).atan()) + (0.0001 * x)
 }
 
-fn bark_map(n: u32, floor0_rate: u16, floor0_bark_map_size: u16) -> Vec<i32> {
-    let mut map = Vec::with_capacity(n as usize);
+#[derive(Debug)]
+enum BarkMap {
+    #[cfg(feature = "alloc")]
+    Cached(Vec<i32>),
+    Curve {
+        step: f64,
+        scale: f64,
+        max: i32,
+    },
+}
 
-    let foobar_min = i32::from(floor0_bark_map_size) - 1;
-    let rate = f64::from(floor0_rate);
-    let rate_by_2n = rate / (2.0 * f64::from(n));
-
-    let c = f64::from(floor0_bark_map_size) / bark(0.5 * rate);
-
-    // Compute 0 to N-1 elements.
-    for i in 0..n {
-        let foobar = (bark(rate_by_2n * f64::from(i)) * c).floor() as i32;
-        map.push(foobar.min(foobar_min));
+impl BarkMap {
+    fn new(n: u32, rate: u16, size: u16, cache: bool) -> Self {
+        let rate = f64::from(rate);
+        let curve = Self::Curve {
+            step: rate / (2.0 * f64::from(n)),
+            scale: f64::from(size) / bark(0.5 * rate),
+            max: i32::from(size) - 1,
+        };
+        #[cfg(feature = "alloc")]
+        if cache {
+            return Self::Cached((0..n).map(|i| curve.at(i as usize)).collect());
+        }
+        #[cfg(not(feature = "alloc"))]
+        let _ = cache;
+        curve
     }
 
-    map
+    fn at(&self, i: usize) -> i32 {
+        match self {
+            #[cfg(feature = "alloc")]
+            Self::Cached(values) => values[i],
+            Self::Curve { step, scale, max } => {
+                ((bark(*step * i as f64) * *scale).floor() as i32).min(*max)
+            }
+        }
+    }
 }
 
 /// Calculate the linear floor value as per Vorbis I specification, section 6.2.3.
@@ -429,38 +448,44 @@ struct Floor1Setup {
     /// Floor multiplier, range limited to 1..5.
     floor1_multiplier: u8,
     /// X-list.
-    floor1_x_list: Vec<u32>,
+    x_count: usize,
+    floor1_x_list: [u32; 65],
     // Precomputed x-list sort order.
-    floor1_x_list_sort_order: Vec<u8>,
+    floor1_x_list_sort_order: [u8; 65],
     // Precomputed x-list neighbours.
-    floor1_x_list_neighbors: Vec<(usize, usize)>,
+    floor1_x_list_neighbors: [(u8, u8); 65],
 }
 
 #[derive(Debug)]
 pub struct Floor1 {
     setup: Floor1Setup,
     is_unused: bool,
-    floor_y: Vec<u32>,
-    floor_final_y: Vec<i32>,
-    floor_step2_flag: Vec<bool>,
+    floor_y: [u32; 65],
+    floor_final_y: [i32; 65],
+    floor_step2_flag: [bool; 65],
 }
 
 impl Floor1 {
-    pub fn try_read(bs: &mut BitReaderRtl<'_>, max_codebook: u8) -> Result<Box<dyn Floor>> {
-        let setup = Self::read_setup(bs, max_codebook)?;
-
-        let x_list_len = setup.floor1_x_list.len();
-
-        Ok(Box::new(Floor1 {
-            setup,
-            is_unused: false,
-            floor_y: vec![0; x_list_len],
-            floor_final_y: vec![0; x_list_len],
-            floor_step2_flag: vec![false; x_list_len],
-        }))
+    #[cfg(feature = "alloc")]
+    pub fn try_read(
+        bs: &mut BitReaderRtl<'_>,
+        max_codebook: u8,
+    ) -> Result<Box<dyn Floor<[VorbisCodebook]>>> {
+        Ok(Box::new(Self::read(bs, usize::from(max_codebook))?))
     }
 
-    fn read_setup(bs: &mut BitReaderRtl<'_>, max_codebook: u8) -> Result<Floor1Setup> {
+    pub fn read(bs: &mut BitReaderRtl<'_>, max_codebook: usize) -> Result<Self> {
+        let setup = Self::read_setup(bs, max_codebook)?;
+        Ok(Floor1 {
+            setup,
+            is_unused: false,
+            floor_y: [0; 65],
+            floor_final_y: [0; 65],
+            floor_step2_flag: [false; 65],
+        })
+    }
+
+    fn read_setup(bs: &mut BitReaderRtl<'_>, max_codebook: usize) -> Result<Floor1Setup> {
         // The number of partitions. 5-bit value, 0..31 range.
         let floor1_partitions = bs.read_bits_leq32(5)? as usize;
 
@@ -490,7 +515,7 @@ impl Floor1 {
                 if class.subclass_bits != 0 {
                     let masterbook = bs.read_bits_leq32(8)? as u8;
 
-                    if masterbook >= max_codebook {
+                    if usize::from(masterbook) >= max_codebook {
                         return decode_error("vorbis: floor1, invalid codebook for class");
                     }
 
@@ -508,7 +533,7 @@ impl Floor1 {
                         // The actual codebook used is the number read minus one.
                         *book -= 1;
 
-                        if *book >= max_codebook {
+                        if usize::from(*book) >= max_codebook {
                             return decode_error("vorbis: floor1, invalid codebook for subclass");
                         }
 
@@ -522,17 +547,15 @@ impl Floor1 {
 
         let rangebits = bs.read_bits_leq32(4)?;
 
-        let mut floor1_x_list = Vec::new();
-        let mut floor1_x_list_unique = HashSet::new();
-
-        floor1_x_list.push(0);
-        floor1_x_list.push(1 << rangebits);
+        let mut floor1_x_list = [0; 65];
+        floor1_x_list[1] = 1 << rangebits;
+        let mut x_count = 2;
 
         for &class_idx in &floor1_partition_class_list[..floor1_partitions] {
             let class = &floor1_classes[class_idx as usize];
 
             // No more than 65 elements are allowed.
-            if floor1_x_list.len() + usize::from(class.dimensions) > 65 {
+            if x_count + usize::from(class.dimensions) > 65 {
                 return decode_error("vorbis: floor1, x_list too long");
             }
 
@@ -540,31 +563,30 @@ impl Floor1 {
                 let x = bs.read_bits_leq32(rangebits)?;
 
                 // All elements in the x list must be unique.
-                if !floor1_x_list_unique.insert(x) {
+                if floor1_x_list[..x_count].contains(&x) {
                     return decode_error("vorbis: floor1, x_list is not unique");
                 }
 
-                floor1_x_list.push(x);
+                floor1_x_list[x_count] = x;
+                x_count += 1;
             }
         }
 
-        let mut floor1_x_list_neighbors = Vec::with_capacity(floor1_x_list.len());
-        let mut floor1_x_list_sort_order = Vec::with_capacity(floor1_x_list.len());
-
-        // Precompute neighbors.
-        for i in 0..floor1_x_list.len() {
-            floor1_x_list_neighbors.push(find_neighbors(&floor1_x_list, i));
-            floor1_x_list_sort_order.push(i as u8);
+        let mut floor1_x_list_neighbors = [(0, 0); 65];
+        let mut floor1_x_list_sort_order = [0; 65];
+        for i in 0..x_count {
+            let (lo, hi) = find_neighbors(&floor1_x_list[..x_count], i);
+            floor1_x_list_neighbors[i] = (lo as u8, hi as u8);
+            floor1_x_list_sort_order[i] = i as u8;
         }
-
-        // Precompute sort-order.
-        floor1_x_list_sort_order.sort_by_key(|&i| floor1_x_list[i as usize]);
+        floor1_x_list_sort_order[..x_count].sort_unstable_by_key(|&i| floor1_x_list[i as usize]);
 
         let floor_type1 = Floor1Setup {
             floor1_partitions,
             floor1_partition_class_list,
             floor1_classes,
             floor1_multiplier,
+            x_count,
             floor1_x_list,
             floor1_x_list_neighbors,
             floor1_x_list_sort_order,
@@ -583,9 +605,10 @@ impl Floor1 {
         self.floor_final_y[0] = self.floor_y[0] as i32;
         self.floor_final_y[1] = self.floor_y[1] as i32;
 
-        for i in 2..self.setup.floor1_x_list.len() {
+        for i in 2..self.setup.x_count {
             // Find the neighbours.
-            let (low_neighbor_offset, high_neighbor_offset) = self.setup.floor1_x_list_neighbors[i];
+            let (lo, hi) = self.setup.floor1_x_list_neighbors[i];
+            let (low_neighbor_offset, high_neighbor_offset) = (usize::from(lo), usize::from(hi));
 
             let predicted = render_point(
                 self.setup.floor1_x_list[low_neighbor_offset],
@@ -643,7 +666,9 @@ impl Floor1 {
         let mut ly = (floor_final_y0 * multiplier).clamp(0, 255);
 
         // Iterate in sort-order.
-        for i in self.setup.floor1_x_list_sort_order[1..].iter().map(|i| *i as usize) {
+        for i in
+            self.setup.floor1_x_list_sort_order[1..self.setup.x_count].iter().map(|i| *i as usize)
+        {
             if self.floor_step2_flag[i] {
                 hy = (self.floor_final_y[i] * multiplier).clamp(0, 255);
                 hx = self.setup.floor1_x_list[i];
@@ -661,12 +686,8 @@ impl Floor1 {
     }
 }
 
-impl Floor for Floor1 {
-    fn read_channel(
-        &mut self,
-        bs: &mut BitReaderRtl<'_>,
-        codebooks: &[VorbisCodebook],
-    ) -> Result<()> {
+impl<B: Books + ?Sized> Floor<B> for Floor1 {
+    fn read_channel(&mut self, bs: &mut BitReaderRtl<'_>, codebooks: &B) -> Result<()> {
         // Assume the floor is unused until it is decoded successfully.
         self.is_unused = true;
 
@@ -700,7 +721,7 @@ impl Floor for Floor1 {
 
             if cbits > 0 {
                 let mainbook_idx = class.mainbook as usize;
-                cval = try_or_ret!(codebooks[mainbook_idx].read_scalar(bs));
+                cval = try_or_ret!(codebooks.book(mainbook_idx).scalar(bs));
             }
 
             for floor_y in self.floor_y[offset..offset + cdim].iter_mut() {
@@ -713,7 +734,7 @@ impl Floor for Floor1 {
 
                 *floor_y = if is_subbook_used {
                     let subbook_idx = class.subbooks[subclass_idx as usize] as usize;
-                    try_or_ret!(codebooks[subbook_idx].read_scalar(bs))
+                    try_or_ret!(codebooks.book(subbook_idx).scalar(bs))
                 }
                 else {
                     0

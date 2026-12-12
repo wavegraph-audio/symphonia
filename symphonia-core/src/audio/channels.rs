@@ -5,6 +5,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+#[cfg(feature = "alloc")]
 use alloc::{boxed::Box, string::ToString, vec::Vec};
 
 use core::fmt::Debug;
@@ -159,18 +160,15 @@ const POSITION_NAMES: &[&str; 28] = &[
 
 impl core::fmt::Display for Position {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        let list = self
-            .iter()
-            .map(|pos| {
-                POSITION_NAMES
-                    .get(pos.bits().trailing_zeros() as usize)
-                    .unwrap_or(&"???")
-                    .to_string()
-            })
-            .collect::<Vec<_>>()
-            .join(",");
-
-        write!(f, "[{list}]")
+        f.write_str("[")?;
+        for (i, pos) in self.iter().enumerate() {
+            if i != 0 {
+                f.write_str(",")?;
+            }
+            let index = pos.bits().trailing_zeros() as usize;
+            f.write_str(POSITION_NAMES.get(index).unwrap_or(&"???"))?;
+        }
+        f.write_str("]")
     }
 }
 
@@ -301,6 +299,7 @@ pub enum Channels {
     /// ordering and SN3D normalization are described in AmbiX, Section 2.1.
     Ambisonic(u8),
     /// Channels are identified by channel labels.
+    #[cfg(feature = "alloc")]
     Custom(Box<[ChannelLabel]>),
     /// No channels.
     #[default]
@@ -314,6 +313,7 @@ impl Channels {
             Channels::Positioned(positions) => positions.bits().count_ones() as usize,
             Channels::Discrete(count) => usize::from(*count),
             Channels::Ambisonic(order) => (1 + usize::from(*order)) * (1 + usize::from(*order)),
+            #[cfg(feature = "alloc")]
             Channels::Custom(labels) => labels.len(),
             Channels::None => 0,
         }
@@ -346,12 +346,14 @@ impl From<Position> for Channels {
     }
 }
 
+#[cfg(feature = "alloc")]
 impl From<Vec<ChannelLabel>> for Channels {
     fn from(labels: Vec<ChannelLabel>) -> Self {
         Channels::Custom(labels.into_boxed_slice())
     }
 }
 
+#[cfg(feature = "alloc")]
 impl From<Box<[ChannelLabel]>> for Channels {
     fn from(labels: Box<[ChannelLabel]>) -> Self {
         Channels::Custom(labels)
@@ -376,6 +378,7 @@ impl core::fmt::Display for Channels {
                     (1 + usize::from(*order)) * (1 + usize::from(*order)) - 1
                 ),
             },
+            #[cfg(feature = "alloc")]
             Channels::Custom(labels) => {
                 let mut list = Vec::new();
 

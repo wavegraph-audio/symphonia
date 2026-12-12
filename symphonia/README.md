@@ -37,6 +37,13 @@ The [WaveGraph fork of Symphonia](https://github.com/wavegraph-audio/symphonia) 
 
 ---
 
+## Embedded audio decoding
+
+Disable default features and enable `mp3` for a freestanding MP3 player, or `dj` for the
+WaveGraph DJ file formats. The packet readers and frame decoders use caller-provided
+storage. The `alloc` feature enables the format probe and codec registry on `no_std` targets.
+See the [embedded guide](https://github.com/wavegraph-audio/symphonia/blob/main/docs/embedded.md).
+
 ## Features
 
 * Decode support for the most popular audio codecs with support for gapless playback

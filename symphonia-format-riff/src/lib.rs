@@ -15,17 +15,24 @@
 #![allow(clippy::manual_range_contains)]
 #![cfg_attr(not(feature = "std"), no_std)]
 
-#[cfg_attr(any(feature = "aiff", feature = "wav"), macro_use)]
+#[cfg(all(feature = "alloc", any(feature = "aiff", feature = "wav")))]
+#[macro_use]
 extern crate alloc;
 
+#[cfg(all(feature = "alloc", any(feature = "aiff", feature = "wav")))]
 mod common;
 
-#[cfg(feature = "aiff")]
+#[cfg(all(feature = "aiff", feature = "alloc"))]
 mod aiff;
-#[cfg(feature = "wav")]
+#[cfg(all(feature = "wav", feature = "alloc"))]
 mod wave;
 
-#[cfg(feature = "aiff")]
+#[cfg(all(feature = "aiff", feature = "alloc"))]
 pub use aiff::AiffReader;
-#[cfg(feature = "wav")]
+#[cfg(all(feature = "wav", feature = "alloc"))]
 pub use wave::WavReader;
+
+#[cfg(any(feature = "aiff", feature = "wav"))]
+mod pcm;
+#[cfg(any(feature = "aiff", feature = "wav"))]
+pub use pcm::PcmFileReader;

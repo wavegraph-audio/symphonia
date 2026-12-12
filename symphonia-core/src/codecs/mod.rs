@@ -19,12 +19,18 @@
 use core::hash::Hash;
 
 pub mod audio;
+#[cfg(feature = "alloc")]
 pub mod registry;
+#[cfg(feature = "alloc")]
 pub mod subtitle;
+#[cfg(feature = "alloc")]
 pub mod video;
 
+#[cfg(feature = "alloc")]
 use crate::codecs::audio::{AudioCodecId, AudioCodecParameters};
+#[cfg(feature = "alloc")]
 use crate::codecs::subtitle::{SubtitleCodecId, SubtitleCodecParameters};
+#[cfg(feature = "alloc")]
 use crate::codecs::video::{VideoCodecId, VideoCodecParameters};
 
 /// A codec-specific identification code for a profile.
@@ -79,6 +85,7 @@ pub struct CodecInfo {
 /// Generic wrapper around type-specific codec parameters.
 #[non_exhaustive]
 #[derive(Clone, Debug)]
+#[cfg(feature = "alloc")]
 pub enum CodecParameters {
     /// Codec parameters for an audio codec.
     Audio(AudioCodecParameters),
@@ -88,6 +95,7 @@ pub enum CodecParameters {
     Subtitle(SubtitleCodecParameters),
 }
 
+#[cfg(feature = "alloc")]
 impl CodecParameters {
     /// Returns `true` if the codec parameters are for an audio codec.
     pub fn is_audio(&self) -> bool {
@@ -159,18 +167,21 @@ impl CodecParameters {
     }
 }
 
+#[cfg(feature = "alloc")]
 impl From<AudioCodecParameters> for CodecParameters {
     fn from(value: AudioCodecParameters) -> Self {
         CodecParameters::Audio(value)
     }
 }
 
+#[cfg(feature = "alloc")]
 impl From<VideoCodecParameters> for CodecParameters {
     fn from(value: VideoCodecParameters) -> Self {
         CodecParameters::Video(value)
     }
 }
 
+#[cfg(feature = "alloc")]
 impl From<SubtitleCodecParameters> for CodecParameters {
     fn from(value: SubtitleCodecParameters) -> Self {
         CodecParameters::Subtitle(value)
@@ -180,6 +191,7 @@ impl From<SubtitleCodecParameters> for CodecParameters {
 /// Generic wrapper around type-specific codec IDs.
 #[non_exhaustive]
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+#[cfg(feature = "alloc")]
 pub enum CodecId {
     /// Codec ID for an audio codec.
     Audio(AudioCodecId),
@@ -189,18 +201,21 @@ pub enum CodecId {
     Subtitle(SubtitleCodecId),
 }
 
+#[cfg(feature = "alloc")]
 impl From<AudioCodecId> for CodecId {
     fn from(value: AudioCodecId) -> Self {
         CodecId::Audio(value)
     }
 }
 
+#[cfg(feature = "alloc")]
 impl From<VideoCodecId> for CodecId {
     fn from(value: VideoCodecId) -> Self {
         CodecId::Video(value)
     }
 }
 
+#[cfg(feature = "alloc")]
 impl From<SubtitleCodecId> for CodecId {
     fn from(value: SubtitleCodecId) -> Self {
         CodecId::Subtitle(value)

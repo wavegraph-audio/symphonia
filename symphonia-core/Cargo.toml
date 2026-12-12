@@ -16,12 +16,14 @@ version.workspace = true
 default = ["std"]
 
 # Enable standard-library support.
-std = ["num-traits/std", "num-complex/std"]
+alloc = ["dep:log", "dep:hashbrown", "dsp", "dep:once_cell", "dep:smallvec"]
+dsp = ["dep:num-complex"]
+std = ["alloc", "num-traits/std", "num-complex/std"]
 
 # SIMD support.
-opt-simd-sse = ["rustfft/sse"]
-opt-simd-avx = ["rustfft/avx"]
-opt-simd-neon = ["rustfft/neon"]
+opt-simd-sse = ["alloc", "rustfft/sse"]
+opt-simd-avx = ["alloc", "rustfft/avx"]
+opt-simd-neon = ["alloc", "rustfft/neon"]
 
 # Enable all SIMD support.
 opt-simd = [
@@ -31,19 +33,19 @@ opt-simd = [
 ]
 
 # Experimental features.
-exp-subtitle-codecs = []
-exp-video-codecs = []
+exp-subtitle-codecs = ["alloc"]
+exp-video-codecs = ["alloc"]
 
 [dependencies]
 bitflags = "2.4.2"
 bytemuck = "1.7"
 embedded-io = { version = "0.7", default-features = false }
-hashbrown = { version = "0.17", default-features = false, features = ["default-hasher"] }
-log = { workspace = true }
-num-complex = { version = "0.4", default-features = false }
+hashbrown = { optional = true, version = "0.17", default-features = false, features = ["default-hasher"] }
+log = { workspace = true, optional = true }
+num-complex = { optional = true, version = "0.4", default-features = false }
 num-traits = { version = "0.2.19", default-features = false, features = ["libm"] }
-once_cell = { version = "1.21", default-features = false, features = ["alloc", "race"] }
-smallvec = { workspace = true }
+once_cell = { optional = true, version = "1.21", default-features = false, features = ["alloc", "race"] }
+smallvec = { optional = true, workspace = true }
 
 [dependencies.rustfft]
 version = "6.1.0"

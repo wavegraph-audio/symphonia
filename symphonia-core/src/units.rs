@@ -11,7 +11,7 @@ use core::fmt;
 
 use core::num::NonZero;
 
-#[cfg(not(feature = "std"))]
+#[cfg(all(not(feature = "std"), not(test)))]
 use num_traits::float::Float;
 
 /// A `Timestamp` is an instant in time expressed in stream timebase units.

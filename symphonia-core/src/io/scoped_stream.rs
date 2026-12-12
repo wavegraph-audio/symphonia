@@ -5,6 +5,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+#[cfg(feature = "alloc")]
 use alloc::boxed::Box;
 
 use core::cmp;
@@ -128,6 +129,7 @@ impl<B: ReadBytes> ReadBytes for ScopedStream<B> {
         Ok(())
     }
 
+    #[cfg(feature = "alloc")]
     fn read_boxed_slice(&mut self, len: usize) -> IoResult<Box<[u8]>> {
         // Limit read_boxed_slice() to the remainder of the scoped bytes if len is greater.
         let scoped_len = cmp::min(self.len - self.read, len as u64) as usize;
@@ -136,6 +138,7 @@ impl<B: ReadBytes> ReadBytes for ScopedStream<B> {
         Ok(data)
     }
 
+    #[cfg(feature = "alloc")]
     fn read_boxed_slice_exact(&mut self, len: usize) -> IoResult<Box<[u8]>> {
         if self.len - self.read < len as u64 {
             return out_of_bounds_error();

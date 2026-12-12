@@ -22,7 +22,6 @@ use symphonia_core::meta::MetadataBuilder;
 use symphonia_core::units::Duration;
 use symphonia_metadata::embedded::vorbis::*;
 
-#[cfg(not(feature = "std"))]
 use num_traits::float::Float;
 
 use log::warn;
@@ -728,7 +727,7 @@ fn lookup1_values(entries: u32, dimensions: u16) -> u32 {
     // (value ^ dimensions) <= entries
     // [(value ^ dimensions) ^ (1 / dimensions)] = lower[entries ^ (1 / dimensions)]
     // value = lower[entries ^ (1 / dimensions)]
-    let value = (entries as f32).powf(1.0f32 / f32::from(dimensions)).floor() as u32;
+    let value = Float::powf(entries as f32, 1.0f32 / f32::from(dimensions)).floor() as u32;
 
     assert!(value.pow(u32::from(dimensions)) <= entries);
     assert!((value + 1).pow(u32::from(dimensions)) > entries);

@@ -7,7 +7,6 @@
 
 use alloc::vec::Vec;
 
-#[cfg(not(feature = "std"))]
 use num_traits::float::Float;
 
 use symphonia_core::errors::{Result, decode_error};
@@ -27,7 +26,7 @@ fn float32_unpack(x: u32) -> f32 {
     let mantissa = x & 0x1fffff;
     let sign = x & 0x80000000;
     let exponent = (x & 0x7fe00000) >> 21;
-    let value = (mantissa as f32) * 2.0f32.powi(exponent as i32 - 788);
+    let value = (mantissa as f32) * Float::powi(2.0f32, exponent as i32 - 788);
     if sign == 0 { value } else { -value }
 }
 
@@ -423,6 +422,34 @@ impl VorbisCodebook {
     #[inline(always)]
     pub fn dimensions(&self) -> u16 {
         self.dimensions
+    }
+}
+
+impl Books for [VorbisCodebook] {
+    type Entry<'a> = &'a VorbisCodebook;
+    fn len(&self) -> usize {
+        <[VorbisCodebook]>::len(self)
+    }
+    fn book(&self, index: usize) -> Self::Entry<'_> {
+        &self[index]
+    }
+}
+
+impl Book for &VorbisCodebook {
+    fn dimensions(&self) -> u16 {
+        VorbisCodebook::dimensions(self)
+    }
+
+    fn scalar(&self, bits: &mut symphonia_core::io::BitReaderRtl<'_>) -> Result<u32> {
+        self.read_scalar(bits)
+    }
+
+    fn vector<'a>(
+        &'a self,
+        bits: &mut symphonia_core::io::BitReaderRtl<'_>,
+        _: &'a mut [f32; 32],
+    ) -> Result<&'a [f32]> {
+        self.read_vq(bits)
     }
 }
 

@@ -7,9 +7,6 @@
 
 use alloc::{boxed::Box, vec::Vec};
 
-#[cfg(feature = "std")]
-use std::io::{Seek, SeekFrom};
-
 use symphonia_core::support_format;
 
 use symphonia_common::xiph::audio::flac::{MetadataBlockHeader, MetadataBlockType, StreamInfo};
@@ -37,7 +34,6 @@ fn is_unexpected_eof(err: &Error) -> bool {
     matches!(err, Error::IoError(e) if is_eof(e))
 }
 
-#[cfg(not(feature = "std"))]
 use symphonia_core::io::SeekFrom;
 
 /// The FLAC start of stream marker: "fLaC" in ASCII.
@@ -301,7 +297,7 @@ impl FormatReader for FlacReader<'_> {
             // lower bound is set to the byte offset of the first frame, while the upper bound is
             // set to the length of the stream.
             let mut start_byte_offset = self.first_frame_offset;
-            let mut end_byte_offset = self.reader.seek(SeekFrom::End(0))?;
+            let mut end_byte_offset = self.reader.seek_stream(SeekFrom::End(0))?;
 
             // If there is an index, use it to refine the binary search range.
             if let Some(ref index) = self.index {
@@ -331,7 +327,7 @@ impl FormatReader for FlacReader<'_> {
             // search becomes inefficient when the range is small.
             while end_byte_offset - start_byte_offset > 2 * 8096 {
                 let mid_byte_offset = (start_byte_offset + end_byte_offset) / 2;
-                self.reader.seek(SeekFrom::Start(mid_byte_offset))?;
+                self.reader.seek_stream(SeekFrom::Start(mid_byte_offset))?;
 
                 let sync = self.parser.resync(&mut self.reader)?;
 
@@ -350,7 +346,7 @@ impl FormatReader for FlacReader<'_> {
 
             // The binary search did not find an exact frame, but the range has been narrowed. Seek
             // to the start of the range, and continue with a linear search.
-            self.reader.seek(SeekFrom::Start(start_byte_offset))?;
+            self.reader.seek_stream(SeekFrom::Start(start_byte_offset))?;
         }
 
         // Linearly search the stream packet-by-packet for the packet that contains the desired

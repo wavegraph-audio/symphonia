@@ -7,10 +7,24 @@
 
 //! The `packet` module defines the packet structure.
 
+#[cfg(feature = "alloc")]
 use alloc::boxed::Box;
 
 use crate::io::BufReader;
 use crate::units::{Duration, Timestamp};
+
+/// Reads encoded packets into storage supplied on each call.
+///
+/// A packet borrows only the supplied buffer, so decoder state can outlive its input.
+/// On a capacity error the caller can retry the same packet with more space. End of stream
+/// returns `Ok(None)`. Packet timestamps and trim counts use the reader's track time base.
+pub trait PacketReader {
+    /// Read one packet from the selected audio stream.
+    fn next_packet<'a>(
+        &mut self,
+        buf: &'a mut [u8],
+    ) -> crate::errors::Result<Option<PacketRef<'a>>>;
+}
 
 /// A `Packet` contains a discrete amount of encoded data for a single codec bitstream. The exact
 /// amount of data is bounded, but not defined, and is dependant on the container and/or the
@@ -49,6 +63,7 @@ use crate::units::{Duration, Timestamp};
 /// would produce if no trimming occurs.
 #[derive(Clone)]
 #[non_exhaustive]
+#[cfg(feature = "alloc")]
 pub struct Packet {
     /// The track ID of the track this packet belongs to.
     pub track_id: u32,
@@ -76,6 +91,7 @@ pub struct Packet {
     pub data: Box<[u8]>,
 }
 
+#[cfg(feature = "alloc")]
 impl Packet {
     /// Create a new untrimmed `Packet`.
     pub fn new(track_id: u32, pts: Timestamp, dur: Duration, data: impl Into<Box<[u8]>>) -> Self {
@@ -120,6 +136,7 @@ impl Packet {
     }
 }
 
+#[cfg(feature = "alloc")]
 impl core::fmt::Debug for Packet {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("Packet")
@@ -142,7 +159,7 @@ impl core::fmt::Debug for Packet {
 /// passed in from external environments like C/C++ via FFI. This allows decoders to process
 /// the data directly without forcing a heap allocation and deep copy.
 ///
-/// See [`Packet`] for more details on the various timing and implementation details.
+/// Packet timestamps and durations follow the track's time base.
 #[derive(Clone, Copy)]
 #[non_exhaustive]
 pub struct PacketRef<'a> {
@@ -217,13 +234,16 @@ impl core::fmt::Debug for PacketRef<'_> {
     }
 }
 
+#[cfg(feature = "alloc")]
 impl<'a> From<&'a Packet> for PacketRef<'a> {
     fn from(packet: &'a Packet) -> Self {
         packet.as_packet_ref()
     }
 }
 
+#[cfg(feature = "alloc")]
 mod builder {
+    #[cfg(feature = "alloc")]
     use alloc::boxed::Box;
 
     use crate::packet::{Packet, PacketRef};
@@ -412,9 +432,11 @@ mod builder {
     }
 }
 
+#[cfg(feature = "alloc")]
 pub use builder::PacketBuilder;
 
 #[cfg(test)]
+#[cfg(feature = "alloc")]
 mod tests {
     use super::PacketBuilder;
     use crate::units::{Duration, Timestamp};

@@ -1,0 +1,16 @@
+[workspace]
+
+[package]
+name = "symphonia-no-alloc-test"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[features]
+dj = ["symphonia/dj"]
+
+[dependencies]
+symphonia = { package = "wavegraph-symphonia", path = "../..", default-features = false, features = ["mp3"] }
+
+[profile.release]
+panic = "abort"

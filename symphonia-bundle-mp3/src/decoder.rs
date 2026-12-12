@@ -7,19 +7,23 @@
 
 use core::ops::Range;
 
-use symphonia_core::audio::{
-    AsGenericAudioBufferRef, AudioBuffer, AudioSpec, GenericAudioBufferRef, PlanarAudioOutput,
-};
+#[cfg(feature = "alloc")]
+use symphonia_core::audio::{AsGenericAudioBufferRef, AudioBuffer, GenericAudioBufferRef};
+use symphonia_core::audio::{AudioSpec, PlanarAudioOutput};
+#[cfg(feature = "alloc")]
 use symphonia_core::codecs::CodecInfo;
-use symphonia_core::codecs::audio::{
-    AudioCodecId, AudioCodecParameters, AudioDecoder, AudioDecoderOptions, FinalizeResult,
-};
+use symphonia_core::codecs::audio::{AudioCodecId, AudioDecoderOptions, AudioFrameDecoder};
+#[cfg(feature = "alloc")]
+use symphonia_core::codecs::audio::{AudioCodecParameters, AudioDecoder, FinalizeResult};
+#[cfg(feature = "alloc")]
 use symphonia_core::codecs::registry::{RegisterableAudioDecoder, SupportedAudioCodec};
 use symphonia_core::errors::{Error, Result, decode_error, unsupported_error};
 use symphonia_core::io::FiniteStream;
 use symphonia_core::packet::PacketRef;
+#[cfg(feature = "alloc")]
 use symphonia_core::support_audio_codec;
 
+#[cfg(feature = "alloc")]
 use alloc::boxed::Box;
 
 #[cfg(feature = "mp1")]
@@ -38,26 +42,43 @@ use crate::layer2;
 #[cfg(feature = "mp3")]
 use crate::layer3;
 
+// The caller owns storage for the largest enabled layer.
+#[allow(clippy::large_enum_variant)]
 enum State {
     #[cfg(feature = "mp1")]
     Layer1(layer1::Layer1),
     #[cfg(feature = "mp2")]
     Layer2(layer2::Layer2),
     #[cfg(feature = "mp3")]
-    Layer3(Box<layer3::Layer3>),
+    Layer3(layer3::Layer3),
 }
 
-impl State {
-    fn new(codec: AudioCodecId) -> Self {
-        match codec {
-            #[cfg(feature = "mp1")]
-            CODEC_ID_MP1 => State::Layer1(layer1::Layer1::new()),
-            #[cfg(feature = "mp2")]
-            CODEC_ID_MP2 => State::Layer2(layer2::Layer2::new()),
-            #[cfg(feature = "mp3")]
-            CODEC_ID_MP3 => State::Layer3(Box::new(layer3::Layer3::new())),
-            _ => unreachable!(),
-        }
+/// Information available from the four bytes at the start of an MPEG audio frame.
+#[derive(Debug)]
+pub struct MpaFrameInfo {
+    /// Size of the entire encoded frame, including its four-byte header.
+    pub frame_len: usize,
+    /// Number of untrimmed PCM frames per channel.
+    pub frames: u16,
+    /// MPEG audio codec for this frame.
+    pub codec: AudioCodecId,
+    /// Sample rate and channel layout for this frame.
+    pub spec: AudioSpec,
+}
+
+impl MpaFrameInfo {
+    /// Largest encoded frame supported by the MPEG audio header parser.
+    pub const MAX_FRAME_LEN: usize = header::MAX_MPEG_FRAME_SIZE;
+
+    /// Inspect a header at a known frame boundary, before reading the rest of the packet.
+    pub fn parse(bytes: [u8; 4]) -> Result<Self> {
+        let header = header::parse_synced_header(u32::from_be_bytes(bytes))?;
+        Ok(Self {
+            frame_len: header::MPEG_HEADER_LEN + header.frame_size,
+            frames: header.num_frames(),
+            codec: header.codec(),
+            spec: header.spec(),
+        })
     }
 }
 
@@ -65,7 +86,8 @@ impl State {
 ///
 /// One packet contains one complete MPEG audio frame. Keep the decoder across packets to
 /// preserve synthesis history and the Layer III bit reservoir. Output storage can change
-/// between calls. The decoder still uses `alloc` for internal state and lookup tables.
+/// between calls. All mutable state is inline. On small stacks, initialize the decoder
+/// in static storage using the constructor for the desired layer.
 ///
 /// ```
 /// use symphonia_bundle_mp3::MpaFrameDecoder;
@@ -95,15 +117,31 @@ impl MpaFrameDecoder {
     pub fn try_new(codec: AudioCodecId, opts: &AudioDecoderOptions) -> Result<Self> {
         match codec {
             #[cfg(feature = "mp1")]
-            CODEC_ID_MP1 => (),
+            CODEC_ID_MP1 => Ok(Self::mp1(*opts)),
             #[cfg(feature = "mp2")]
-            CODEC_ID_MP2 => (),
+            CODEC_ID_MP2 => Ok(Self::mp2(*opts)),
             #[cfg(feature = "mp3")]
-            CODEC_ID_MP3 => (),
-            _ => return unsupported_error("mpa: invalid codec"),
+            CODEC_ID_MP3 => Ok(Self::mp3(*opts)),
+            _ => unsupported_error("mpa: invalid codec"),
         }
+    }
 
-        Ok(Self { codec, opts: *opts, state: State::new(codec), spec: None })
+    /// Construct a Layer 1 decoder in caller-owned storage.
+    #[cfg(feature = "mp1")]
+    pub const fn mp1(opts: AudioDecoderOptions) -> Self {
+        Self { codec: CODEC_ID_MP1, opts, state: State::Layer1(layer1::Layer1::new()), spec: None }
+    }
+
+    /// Construct a Layer 2 decoder in caller-owned storage.
+    #[cfg(feature = "mp2")]
+    pub const fn mp2(opts: AudioDecoderOptions) -> Self {
+        Self { codec: CODEC_ID_MP2, opts, state: State::Layer2(layer2::Layer2::new()), spec: None }
+    }
+
+    /// Construct a Layer 3 decoder in caller-owned storage.
+    #[cfg(feature = "mp3")]
+    pub const fn mp3(opts: AudioDecoderOptions) -> Self {
+        Self { codec: CODEC_ID_MP3, opts, state: State::Layer3(layer3::Layer3::new()), spec: None }
     }
 
     /// Get the signal specification established by the first successfully decoded packet.
@@ -113,7 +151,14 @@ impl MpaFrameDecoder {
 
     /// Reset the synthesis history and bit reservoir after a discontinuity in this stream.
     pub fn reset(&mut self) {
-        self.state = State::new(self.codec);
+        match &mut self.state {
+            #[cfg(feature = "mp1")]
+            State::Layer1(layer) => layer.reset(),
+            #[cfg(feature = "mp2")]
+            State::Layer2(layer) => layer.reset(),
+            #[cfg(feature = "mp3")]
+            State::Layer3(layer) => layer.reset(),
+        }
     }
 
     /// Decode a complete packet into the first one or two output planes, in channel order.
@@ -130,7 +175,8 @@ impl MpaFrameDecoder {
         output: &mut O,
     ) -> Result<Range<usize>> {
         let mut reader = packet.as_buf_reader();
-        let header = header::read_frame_header(&mut reader)?;
+        let word = header::read_frame_header_word_no_sync(&mut reader)?;
+        let header = header::parse_synced_header(word)?;
         if header.frame_size != reader.bytes_available() as usize {
             return decode_error("mpa: invalid packet length");
         }
@@ -174,20 +220,43 @@ impl MpaFrameDecoder {
     }
 }
 
-/// MPEG1 and MPEG2 audio layer 1, 2, and 3 decoder.
-pub struct MpaDecoder {
-    params: AudioCodecParameters,
-    decoder: MpaFrameDecoder,
-    buf: AudioBuffer<f32>,
-}
+impl AudioFrameDecoder for MpaFrameDecoder {
+    type Sample = f32;
 
-impl MpaDecoder {
-    pub fn try_new(params: &AudioCodecParameters, opts: &AudioDecoderOptions) -> Result<Self> {
-        let decoder = MpaFrameDecoder::try_new(params.codec, opts)?;
-        Ok(Self { params: params.clone(), decoder, buf: Default::default() })
+    fn spec(&self) -> Option<&AudioSpec> {
+        self.spec()
+    }
+
+    fn reset(&mut self) {
+        self.reset();
+    }
+
+    fn decode_into<O: PlanarAudioOutput<f32> + ?Sized>(
+        &mut self,
+        packet: &PacketRef<'_>,
+        output: &mut O,
+    ) -> Result<Range<usize>> {
+        self.decode_into(packet, output)
     }
 }
 
+/// MPEG1 and MPEG2 audio layer 1, 2, and 3 decoder.
+#[cfg(feature = "alloc")]
+pub struct MpaDecoder {
+    params: AudioCodecParameters,
+    decoder: Box<MpaFrameDecoder>,
+    buf: AudioBuffer<f32>,
+}
+
+#[cfg(feature = "alloc")]
+impl MpaDecoder {
+    pub fn try_new(params: &AudioCodecParameters, opts: &AudioDecoderOptions) -> Result<Self> {
+        let decoder = MpaFrameDecoder::try_new(params.codec, opts)?;
+        Ok(Self { params: params.clone(), decoder: Box::new(decoder), buf: Default::default() })
+    }
+}
+
+#[cfg(feature = "alloc")]
 impl AudioDecoder for MpaDecoder {
     fn codec_info(&self) -> &CodecInfo {
         // Return the codec that's in-use.
@@ -229,6 +298,7 @@ impl AudioDecoder for MpaDecoder {
     }
 }
 
+#[cfg(feature = "alloc")]
 impl RegisterableAudioDecoder for MpaDecoder {
     fn try_registry_new(
         params: &AudioCodecParameters,

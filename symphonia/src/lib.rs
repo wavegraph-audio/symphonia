@@ -114,10 +114,13 @@
 //!
 //! # Adding new formats and codecs
 //!
-//! Simply implement the [`AudioDecoder`][core::codecs::audio::AudioDecoder] trait for an audio
-//! decoder or the [`FormatReader`][core::formats::FormatReader] trait for a demuxer trait and
-//! register with the appropriate registry or probe!
+//! Implement [`AudioFrameDecoder`][core::codecs::audio::AudioFrameDecoder] for a decoder
+//! that writes into caller-owned planes. File readers can implement
+//! [`PacketReader`][core::packet::PacketReader] to supply packets from caller-owned buffers.
+//! The `alloc` feature also provides the `AudioDecoder` and `FormatReader` traits for
+//! dynamically registered codecs and demuxers.
 
+#[cfg(feature = "alloc")]
 extern crate alloc;
 
 pub mod default {
@@ -128,53 +131,84 @@ pub mod default {
     pub mod codecs {
         //! The `codecs` module re-exports all enabled Symphonia decoders.
 
-        #[cfg(feature = "flac")]
+        #[cfg(all(feature = "alloc", feature = "flac"))]
         pub use symphonia_bundle_flac::FlacDecoder;
+        #[cfg(feature = "flac")]
+        pub use symphonia_bundle_flac::{FlacFrameDecoder, FlacStreamInfo};
+        #[cfg(all(feature = "alloc", any(feature = "mp1", feature = "mp2", feature = "mp3")))]
+        pub use symphonia_bundle_mp3::MpaDecoder;
         #[cfg(any(feature = "mp1", feature = "mp2", feature = "mp3"))]
-        pub use symphonia_bundle_mp3::{MpaDecoder, MpaFrameDecoder};
-        #[cfg(feature = "aac")]
+        pub use symphonia_bundle_mp3::{MpaFrameDecoder, MpaFrameInfo};
+        #[cfg(all(feature = "alloc", feature = "aac"))]
         pub use symphonia_codec_aac::AacDecoder;
+        #[cfg(feature = "aac")]
+        pub use symphonia_codec_aac::AacFrameDecoder;
         #[cfg(feature = "adpcm")]
         pub use symphonia_codec_adpcm::AdpcmDecoder;
-        #[cfg(feature = "alac")]
+        #[cfg(all(feature = "alloc", feature = "alac"))]
         pub use symphonia_codec_alac::AlacDecoder;
-        #[cfg(feature = "pcm")]
+        #[cfg(feature = "alac")]
+        pub use symphonia_codec_alac::AlacFrameDecoder;
+        #[cfg(all(feature = "alloc", feature = "pcm"))]
         pub use symphonia_codec_pcm::PcmDecoder;
-        #[cfg(feature = "vorbis")]
+        #[cfg(feature = "pcm")]
+        pub use symphonia_codec_pcm::PcmFrameDecoder;
+        #[cfg(all(feature = "alloc", feature = "vorbis"))]
         pub use symphonia_codec_vorbis::VorbisDecoder;
+        #[cfg(feature = "vorbis")]
+        pub use symphonia_codec_vorbis::{
+            Complex32, VorbisBook, VorbisBufferSizes, VorbisFrameDecoder, VorbisSetupStorage,
+            VorbisWorkspace,
+        };
 
         #[deprecated = "use `default::codecs::MpaDecoder` instead"]
         #[cfg(any(feature = "mp1", feature = "mp2", feature = "mp3"))]
+        #[cfg(feature = "alloc")]
         pub type Mp3Decoder = MpaDecoder;
     }
 
     pub mod formats {
         //! The `formats` module re-exports all enabled Symphonia format readers.
 
+        #[cfg(any(feature = "wav", feature = "aiff"))]
+        pub use symphonia_format_riff::PcmFileReader;
+
         #[cfg(feature = "flac")]
+        pub use symphonia_bundle_flac::FlacPacketReader;
+        #[cfg(all(feature = "alloc", feature = "flac"))]
         pub use symphonia_bundle_flac::FlacReader;
         #[cfg(any(feature = "mp1", feature = "mp2", feature = "mp3"))]
+        pub use symphonia_bundle_mp3::MpaPacketReader;
+        #[cfg(all(feature = "alloc", any(feature = "mp1", feature = "mp2", feature = "mp3")))]
         pub use symphonia_bundle_mp3::MpaReader;
         #[cfg(feature = "aac")]
+        pub use symphonia_codec_aac::AdtsFrameReader;
+        #[cfg(all(feature = "alloc", feature = "aac"))]
         pub use symphonia_codec_aac::AdtsReader;
         #[cfg(feature = "caf")]
         pub use symphonia_format_caf::CafReader;
-        #[cfg(feature = "isomp4")]
+        #[cfg(all(feature = "alloc", feature = "isomp4"))]
         pub use symphonia_format_isomp4::IsoMp4Reader;
+        #[cfg(feature = "isomp4")]
+        pub use symphonia_format_isomp4::M4aReader;
         #[cfg(feature = "mkv")]
         pub use symphonia_format_mkv::MkvReader;
-        #[cfg(feature = "ogg")]
+        #[cfg(all(feature = "alloc", feature = "ogg"))]
         pub use symphonia_format_ogg::OggReader;
-        #[cfg(feature = "aiff")]
+        #[cfg(feature = "ogg")]
+        pub use symphonia_format_ogg::{OggPacket, OggPacketReader, VorbisPcmCursor};
+        #[cfg(all(feature = "alloc", feature = "aiff"))]
         pub use symphonia_format_riff::AiffReader;
-        #[cfg(feature = "wav")]
+        #[cfg(all(feature = "alloc", feature = "wav"))]
         pub use symphonia_format_riff::WavReader;
 
         #[deprecated = "use `default::formats::MpaReader` instead"]
         #[cfg(any(feature = "mp1", feature = "mp2", feature = "mp3"))]
+        #[cfg(feature = "alloc")]
         pub type Mp3Reader<'s> = MpaReader<'s>;
     }
 
+    #[cfg(feature = "alloc")]
     pub mod meta {
         //! The `meta` module re-exports all enabled Symphonia metadata readers.
 
@@ -188,13 +222,18 @@ pub mod default {
         pub use symphonia_metadata::embedded;
     }
 
+    #[cfg(feature = "alloc")]
     use once_cell::race::OnceBox;
 
+    #[cfg(feature = "alloc")]
     use symphonia_core::codecs::registry::CodecRegistry;
+    #[cfg(feature = "alloc")]
     use symphonia_core::formats::probe::Probe;
 
+    #[cfg(feature = "alloc")]
     static CODEC_REGISTRY: OnceBox<CodecRegistry> = OnceBox::new();
 
+    #[cfg(feature = "alloc")]
     static PROBE: OnceBox<Probe> = OnceBox::new();
 
     /// Gets the default `CodecRegistry`. This registry pre-registers all the codecs selected by the
@@ -203,6 +242,7 @@ pub mod default {
     ///
     /// This function is lazy and does not instantiate the `CodecRegistry` until the first call to
     /// this function.
+    #[cfg(feature = "alloc")]
     pub fn get_codecs() -> &'static CodecRegistry {
         CODEC_REGISTRY.get_or_init(|| {
             let mut registry = CodecRegistry::new();
@@ -217,6 +257,7 @@ pub mod default {
     ///
     /// This function is lazy and does not instantiate the `Probe` until the first call to this
     /// function.
+    #[cfg(feature = "alloc")]
     pub fn get_probe() -> &'static Probe {
         PROBE.get_or_init(|| {
             let mut probe: Probe = Default::default();
@@ -232,6 +273,7 @@ pub mod default {
     /// Use this function to easily populate a custom registry with all enabled codecs.
     // Unused when no codec feature flags are enabled.
     #[allow(unused_variables)]
+    #[cfg(feature = "alloc")]
     pub fn register_enabled_codecs(registry: &mut CodecRegistry) {
         #[cfg(feature = "aac")]
         registry.register_audio_decoder::<codecs::AacDecoder>();
@@ -262,6 +304,7 @@ pub mod default {
     /// Use this function to easily populate a custom probe with all enabled formats.
     // Unused when no format feature flags are enabled.
     #[allow(unused_variables)]
+    #[cfg(feature = "alloc")]
     pub fn register_enabled_formats(probe: &mut Probe) {
         // Formats
         #[cfg(feature = "aac")]

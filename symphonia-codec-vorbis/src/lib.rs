@@ -17,56 +17,80 @@
 // Disable to better express the specification.
 #![allow(clippy::collapsible_else_if)]
 
+#[cfg(feature = "alloc")]
 #[macro_use]
 extern crate alloc;
 
-use alloc::boxed::Box;
-use alloc::vec::Vec;
-
-use symphonia_core::audio::{
-    AsGenericAudioBufferRef, AudioBuffer, AudioMut, AudioSpec, GenericAudioBufferRef,
-};
-use symphonia_core::codecs::CodecInfo;
-use symphonia_core::codecs::audio::well_known::CODEC_ID_VORBIS;
-use symphonia_core::codecs::audio::{AudioCodecParameters, AudioDecoderOptions};
-use symphonia_core::codecs::audio::{AudioDecoder, FinalizeResult};
-use symphonia_core::codecs::registry::{RegisterableAudioDecoder, SupportedAudioCodec};
-use symphonia_core::dsp::mdct::Imdct;
-use symphonia_core::errors::{Result, decode_error, unsupported_error};
-use symphonia_core::io::{BitReaderRtl, BufReader, FiniteBitStream, ReadBitsRtl, ReadBytes};
-use symphonia_core::packet::PacketRef;
-use symphonia_core::support_audio_codec;
-
-use symphonia_common::xiph::audio::vorbis::*;
-
-use log::{debug, warn};
-
+#[cfg(feature = "alloc")]
 mod codebook;
 mod common;
+mod compact;
 mod dsp;
 mod floor;
+mod frame;
+mod headers;
 mod residue;
 mod window;
 
-use codebook::VorbisCodebook;
-use common::*;
-use dsp::*;
-use floor::*;
-use residue::*;
-use window::Windows;
+pub use compact::VorbisBook;
+/// Complex float used by the Vorbis transform workspace.
+pub type Complex32 = symphonia_core::dsp::complex::Complex<f32>;
+pub use frame::{VorbisBufferSizes, VorbisFrameDecoder, VorbisSetupStorage, VorbisWorkspace};
+
+#[cfg(feature = "alloc")]
+use alloc::boxed::Box;
+#[cfg(feature = "alloc")]
+use alloc::vec::Vec;
+
+#[cfg(feature = "alloc")]
+use symphonia_core::audio::{
+    AsGenericAudioBufferRef, AudioBuffer, AudioMut, AudioSpec, GenericAudioBufferRef,
+};
+#[cfg(feature = "alloc")]
+use symphonia_core::codecs::CodecInfo;
+#[cfg(feature = "alloc")]
+use symphonia_core::codecs::audio::well_known::CODEC_ID_VORBIS;
+#[cfg(feature = "alloc")]
+use symphonia_core::codecs::audio::{AudioCodecParameters, AudioDecoderOptions};
+#[cfg(feature = "alloc")]
+use symphonia_core::codecs::audio::{AudioDecoder, FinalizeResult};
+#[cfg(feature = "alloc")]
+use symphonia_core::codecs::registry::{RegisterableAudioDecoder, SupportedAudioCodec};
+#[cfg(feature = "alloc")]
+use symphonia_core::dsp::mdct::Imdct;
+#[cfg(feature = "alloc")]
+use symphonia_core::errors::{Result, decode_error, unsupported_error};
+#[cfg(feature = "alloc")]
+use symphonia_core::io::{BitReaderRtl, BufReader, FiniteBitStream, ReadBitsRtl, ReadBytes};
+#[cfg(feature = "alloc")]
+use symphonia_core::packet::PacketRef;
+#[cfg(feature = "alloc")]
+use symphonia_core::support_audio_codec;
+
+#[cfg(feature = "alloc")]
+use symphonia_common::xiph::audio::vorbis::*;
+
+#[cfg(feature = "alloc")]
+use log::debug;
+
+#[cfg(feature = "alloc")]
+use crate::{
+    codebook::VorbisCodebook, common::*, dsp::*, floor::*, headers::*, residue::*, window::Windows,
+};
 
 /// Vorbis decoder.
+#[cfg(feature = "alloc")]
 pub struct VorbisDecoder {
     /// Decoder options.
     opts: AudioDecoderOptions,
-    /// Codec paramters.
+    /// Codec parameters.
     params: AudioCodecParameters,
     /// Identity header.
     ident: IdentHeader,
     /// Codebooks (max. 256).
     codebooks: Vec<VorbisCodebook>,
     /// Floors (max. 64).
-    floors: Vec<Box<dyn Floor>>,
+    floors: Vec<Box<dyn Floor<[VorbisCodebook]>>>,
     /// Residues (max. 64).
     residues: Vec<Residue>,
     /// Modes (max. 64).
@@ -79,6 +103,7 @@ pub struct VorbisDecoder {
     buf: AudioBuffer<f32>,
 }
 
+#[cfg(feature = "alloc")]
 fn read_extradata(buf: &[u8]) -> Result<(IdentHeader, Setup)> {
     let is_xiph_laced = !buf.is_empty() && buf[0] == XIPH_LACED_LEADING_HEADER;
     if is_xiph_laced {
@@ -95,6 +120,7 @@ fn read_extradata(buf: &[u8]) -> Result<(IdentHeader, Setup)> {
     }
 }
 
+#[cfg(feature = "alloc")]
 impl VorbisDecoder {
     pub fn try_new(params: &AudioCodecParameters, opts: &AudioDecoderOptions) -> Result<Self> {
         // This decoder only supports Vorbis.
@@ -162,7 +188,7 @@ impl VorbisDecoder {
 
         let num_modes = self.modes.len() - 1;
 
-        let mode_number = bs.read_bits_leq32(common::ilog(num_modes as u32))? as usize;
+        let mode_number = bs.read_bits_leq32(ilog(num_modes as u32))? as usize;
 
         if mode_number >= self.modes.len() {
             return decode_error("vorbis: invalid packet mode number");
@@ -318,7 +344,13 @@ impl VorbisDecoder {
                 Some(p) => p,
                 None => return decode_error("vorbis: missing audio plane"),
             };
-            channel.synth(mode.block_flag, prev_block_flag, &self.dsp.windows, imdct, plane);
+            channel.synth(
+                mode.block_flag,
+                prev_block_flag,
+                [&self.dsp.windows.short, &self.dsp.windows.long],
+                |spec, out| imdct.imdct(spec, out),
+                plane,
+            );
         }
 
         // Trim gaps.
@@ -339,6 +371,7 @@ impl VorbisDecoder {
     }
 }
 
+#[cfg(feature = "alloc")]
 impl AudioDecoder for VorbisDecoder {
     fn reset(&mut self) {
         self.dsp.reset();
@@ -372,6 +405,7 @@ impl AudioDecoder for VorbisDecoder {
     }
 }
 
+#[cfg(feature = "alloc")]
 impl RegisterableAudioDecoder for VorbisDecoder {
     fn try_registry_new(
         params: &AudioCodecParameters,
@@ -388,112 +422,16 @@ impl RegisterableAudioDecoder for VorbisDecoder {
     }
 }
 
-#[derive(Debug)]
-struct IdentHeader {
-    n_channels: u8,
-    sample_rate: u32,
-    bs0_exp: u8,
-    bs1_exp: u8,
-}
-
-/// The packet type for an identification header.
-const VORBIS_PACKET_TYPE_IDENTIFICATION: u8 = 1;
-/// The packet type for a setup header.
-const VORBIS_PACKET_TYPE_SETUP: u8 = 5;
-
-/// The common header packet signature.
-const VORBIS_HEADER_PACKET_SIGNATURE: &[u8] = b"vorbis";
-
-/// The Vorbis version supported by this mapper.
-const VORBIS_VERSION: u32 = 0;
-
-/// The minimum block size (64) expressed as a power-of-2 exponent.
-const VORBIS_BLOCKSIZE_MIN: u8 = 6;
-/// The maximum block size (8192) expressed as a power-of-2 exponent.
-const VORBIS_BLOCKSIZE_MAX: u8 = 13;
-
-fn read_ident_header<B: ReadBytes>(reader: &mut B) -> Result<IdentHeader> {
-    // The packet type must be an identification header.
-    let packet_type = reader.read_u8()?;
-
-    if packet_type != VORBIS_PACKET_TYPE_IDENTIFICATION {
-        return decode_error("vorbis: invalid packet type for identification header");
-    }
-
-    // Next, the header packet signature must be correct.
-    let mut packet_sig_buf = [0; 6];
-    reader.read_buf_exact(&mut packet_sig_buf)?;
-
-    if packet_sig_buf != VORBIS_HEADER_PACKET_SIGNATURE {
-        return decode_error("vorbis: invalid header signature");
-    }
-
-    // Next, the Vorbis version must be 0.
-    let version = reader.read_u32()?;
-
-    if version != VORBIS_VERSION {
-        return unsupported_error("vorbis: only vorbis 1 is supported");
-    }
-
-    // Next, the number of channels and sample rate must be non-zero.
-    let n_channels = reader.read_u8()?;
-
-    if n_channels == 0 {
-        return decode_error("vorbis: number of channels cannot be 0");
-    }
-
-    // This is a Symphonia limitation.
-    if n_channels > 32 {
-        return unsupported_error("vorbis: only a maximum of 32 channels are supported");
-    }
-
-    let sample_rate = reader.read_u32()?;
-
-    if sample_rate == 0 {
-        return decode_error("vorbis: sample rate cannot be 0");
-    }
-
-    // Read the bitrate range.
-    let _bitrate_max = reader.read_u32()?;
-    let _bitrate_nom = reader.read_u32()?;
-    let _bitrate_min = reader.read_u32()?;
-
-    // Next, blocksize_0 and blocksize_1 are packed into a single byte.
-    let block_sizes = reader.read_u8()?;
-
-    let bs0_exp = (block_sizes & 0x0f) >> 0;
-    let bs1_exp = (block_sizes & 0xf0) >> 4;
-
-    // The block sizes must not exceed the bounds.
-    if bs0_exp < VORBIS_BLOCKSIZE_MIN || bs0_exp > VORBIS_BLOCKSIZE_MAX {
-        return decode_error("vorbis: blocksize_0 out-of-bounds");
-    }
-
-    if bs1_exp < VORBIS_BLOCKSIZE_MIN || bs1_exp > VORBIS_BLOCKSIZE_MAX {
-        return decode_error("vorbis: blocksize_1 out-of-bounds");
-    }
-
-    // Blocksize_0 must be >= blocksize_1
-    if bs0_exp > bs1_exp {
-        return decode_error("vorbis: blocksize_0 exceeds blocksize_1");
-    }
-
-    // Framing flag must be set.
-    if reader.read_u8()? != 0x1 {
-        return decode_error("vorbis: ident header framing flag unset");
-    }
-
-    Ok(IdentHeader { n_channels, sample_rate, bs0_exp, bs1_exp })
-}
-
+#[cfg(feature = "alloc")]
 struct Setup {
     codebooks: Vec<VorbisCodebook>,
-    floors: Vec<Box<dyn Floor>>,
+    floors: Vec<Box<dyn Floor<[VorbisCodebook]>>>,
     residues: Vec<Residue>,
     mappings: Vec<Mapping>,
     modes: Vec<Mode>,
 }
 
+#[cfg(feature = "alloc")]
 fn read_setup(reader: &mut BufReader<'_>, ident: &IdentHeader) -> Result<Setup> {
     // The packet type must be an setup header.
     let packet_type = reader.read_u8()?;
@@ -546,40 +484,30 @@ fn read_setup(reader: &mut BufReader<'_>, ident: &IdentHeader) -> Result<Setup> 
     Ok(Setup { codebooks, floors, residues, mappings, modes })
 }
 
+#[cfg(feature = "alloc")]
 fn read_codebooks(bs: &mut BitReaderRtl<'_>) -> Result<Vec<VorbisCodebook>> {
     let count = bs.read_bits_leq32(8)? + 1;
     (0..count).map(|_| VorbisCodebook::read(bs)).collect()
 }
 
-fn read_time_domain_transforms(bs: &mut BitReaderRtl<'_>) -> Result<()> {
-    let count = bs.read_bits_leq32(6)? + 1;
-
-    for _ in 0..count {
-        // All these values are placeholders and must be 0.
-        if bs.read_bits_leq32(16)? != 0 {
-            return decode_error("vorbis: invalid time domain tranform");
-        }
-    }
-
-    Ok(())
-}
-
+#[cfg(feature = "alloc")]
 fn read_floors(
     bs: &mut BitReaderRtl<'_>,
     bs0_exp: u8,
     bs1_exp: u8,
     max_codebook: u8,
-) -> Result<Vec<Box<dyn Floor>>> {
+) -> Result<Vec<Box<dyn Floor<[VorbisCodebook]>>>> {
     let count = bs.read_bits_leq32(6)? + 1;
     (0..count).map(|_| read_floor(bs, bs0_exp, bs1_exp, max_codebook)).collect()
 }
 
+#[cfg(feature = "alloc")]
 fn read_floor(
     bs: &mut BitReaderRtl<'_>,
     bs0_exp: u8,
     bs1_exp: u8,
     max_codebook: u8,
-) -> Result<Box<dyn Floor>> {
+) -> Result<Box<dyn Floor<[VorbisCodebook]>>> {
     let floor_type = bs.read_bits_leq32(16)?;
 
     match floor_type {
@@ -589,11 +517,13 @@ fn read_floor(
     }
 }
 
+#[cfg(feature = "alloc")]
 fn read_residues(bs: &mut BitReaderRtl<'_>, max_codebook: u8) -> Result<Vec<Residue>> {
     let count = bs.read_bits_leq32(6)? + 1;
     (0..count).map(|_| read_residue(bs, max_codebook)).collect()
 }
 
+#[cfg(feature = "alloc")]
 fn read_residue(bs: &mut BitReaderRtl<'_>, max_codebook: u8) -> Result<Residue> {
     let residue_type = bs.read_bits_leq32(16)? as u16;
 
@@ -603,6 +533,7 @@ fn read_residue(bs: &mut BitReaderRtl<'_>, max_codebook: u8) -> Result<Residue> 
     }
 }
 
+#[cfg(feature = "alloc")]
 fn read_mappings(
     bs: &mut BitReaderRtl<'_>,
     audio_channels: u8,
@@ -613,6 +544,7 @@ fn read_mappings(
     (0..count).map(|_| read_mapping(bs, audio_channels, max_floor, max_residue)).collect()
 }
 
+#[cfg(feature = "alloc")]
 fn read_mapping(
     bs: &mut BitReaderRtl<'_>,
     audio_channels: u8,
@@ -627,30 +559,35 @@ fn read_mapping(
     }
 }
 
+#[cfg(feature = "alloc")]
 fn read_modes(bs: &mut BitReaderRtl<'_>, max_mapping: u8) -> Result<Vec<Mode>> {
     let count = bs.read_bits_leq32(6)? + 1;
     (0..count).map(|_| read_mode(bs, max_mapping)).collect()
 }
 
 #[derive(Debug)]
+#[cfg(feature = "alloc")]
 struct ChannelCouple {
     magnitude_ch: u8,
     angle_ch: u8,
 }
 
 #[derive(Debug)]
+#[cfg(feature = "alloc")]
 struct SubMap {
     floor: u8,
     residue: u8,
 }
 
 #[derive(Debug)]
+#[cfg(feature = "alloc")]
 struct Mapping {
     couplings: Vec<ChannelCouple>,
     multiplex: Vec<u8>,
     submaps: Vec<SubMap>,
 }
 
+#[cfg(feature = "alloc")]
 fn read_mapping_type0(
     bs: &mut BitReaderRtl<'_>,
     audio_channels: u8,
@@ -741,42 +678,11 @@ fn read_mapping_type0(
     Ok(mapping)
 }
 
-#[derive(Debug)]
-struct Mode {
-    block_flag: bool,
-    mapping: u8,
-}
-
-fn read_mode(bs: &mut BitReaderRtl<'_>, max_mapping: u8) -> Result<Mode> {
-    let block_flag = bs.read_bool()?;
-    let window_type = bs.read_bits_leq32(16)? as u16;
-    let transform_type = bs.read_bits_leq32(16)? as u16;
-    let mapping = bs.read_bits_leq32(8)? as u8;
-
-    // Only window type 0 is allowed in Vorbis 1 (section 4.2.4).
-    if window_type != 0 {
-        return decode_error("vorbis: invalid window type for mode");
-    }
-
-    // Only transform type 0 is allowed in Vorbis 1 (section 4.2.4).
-    if transform_type != 0 {
-        return decode_error("vorbis: invalid transform type for mode");
-    }
-
-    // Mapping number must be exist.
-    if mapping >= max_mapping {
-        return decode_error("vorbis: invalid mode mapping");
-    }
-
-    let mode = Mode { block_flag, mapping };
-
-    Ok(mode)
-}
-
 /// Map a Vorbis channel index to an audio buffer channel index given the channel map implied by the
 /// total number of channels.
 ///
 /// See channel map as defined in section 4.3.9 of the Vorbis I specification.
+#[cfg(feature = "alloc")]
 fn map_vorbis_channel(num_channels: u8, ch: usize) -> usize {
     // This pre-condition should always be true.
     assert!(ch < usize::from(num_channels));

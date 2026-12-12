@@ -23,31 +23,44 @@
 //! each enumerator corresponds to one of the aforementioned standard sample formats. Functions on
 //! the generic wrappers match closely with that of the typed interface and are dispatch to the
 //! active enumerator.
+#[cfg(feature = "alloc")]
 use alloc::vec::Vec;
 
+#[cfg(feature = "alloc")]
 use core::ops::Range;
 
 use crate::errors::{Result, limit_error};
 
+#[cfg(feature = "alloc")]
 mod buf;
 mod channels;
+#[cfg(feature = "alloc")]
 mod generic;
+#[cfg(feature = "alloc")]
 mod slice;
+#[cfg(feature = "alloc")]
 mod util;
 
 pub mod conv;
 pub mod sample;
 
+#[cfg(feature = "alloc")]
 pub use buf::*;
 pub use channels::*;
+#[cfg(feature = "alloc")]
 pub use generic::*;
+#[cfg(feature = "alloc")]
 pub use slice::*;
 
 // Utilities are internal use-only.
+#[cfg(feature = "alloc")]
 use util::*;
 
+#[cfg(feature = "alloc")]
 use conv::FromSample;
-use sample::{Sample, SampleBytes};
+use sample::Sample;
+#[cfg(feature = "alloc")]
+use sample::SampleBytes;
 
 /// A specification defining the core characteristics of some audio.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -79,7 +92,7 @@ impl AudioSpec {
 ///
 /// A decoder requests output after it learns the audio specification and untrimmed frame count.
 /// Slices and arrays of writable planes reuse their existing storage, leaving extra channels and
-/// samples untouched. An [`AudioBuffer`] can allocate storage on the first request and grow it
+/// samples untouched. With the `alloc` feature, an `AudioBuffer` can allocate storage on the first request and grow it
 /// when a later request needs more frames.
 ///
 /// ```
@@ -143,17 +156,20 @@ impl<S: Sample, P: AsMut<[S]>, const N: usize> PlanarAudioOutput<S> for [P; N] {
 }
 
 /// Iterator over immutable audio plane slices.
+#[cfg(feature = "alloc")]
 pub struct AudioPlanes<'a, S: Sample> {
     planes: &'a [Vec<S>],
     bound: Range<usize>,
 }
 
+#[cfg(feature = "alloc")]
 impl<'a, S: Sample> AudioPlanes<'a, S> {
     fn new(planes: &'a [Vec<S>], bound: Range<usize>) -> Self {
         AudioPlanes { planes, bound }
     }
 }
 
+#[cfg(feature = "alloc")]
 impl<'a, S: Sample> Iterator for AudioPlanes<'a, S> {
     type Item = &'a [S];
 
@@ -169,17 +185,20 @@ impl<'a, S: Sample> Iterator for AudioPlanes<'a, S> {
 }
 
 /// Iterator over mutable audio plane slices.
+#[cfg(feature = "alloc")]
 pub struct AudioPlanesMut<'a, S: Sample> {
     planes: &'a mut [Vec<S>],
     bound: Range<usize>,
 }
 
+#[cfg(feature = "alloc")]
 impl<'a, S: Sample> AudioPlanesMut<'a, S> {
     fn new(planes: &'a mut [Vec<S>], bound: Range<usize>) -> Self {
         AudioPlanesMut { planes, bound }
     }
 }
 
+#[cfg(feature = "alloc")]
 impl<'a, S: Sample> Iterator for AudioPlanesMut<'a, S> {
     type Item = &'a mut [S];
 
@@ -195,6 +214,7 @@ impl<'a, S: Sample> Iterator for AudioPlanesMut<'a, S> {
 }
 
 /// Iterator over interleaved samples.
+#[cfg(feature = "alloc")]
 pub struct Interleaved<'a, S: Sample> {
     planes: &'a [Vec<S>],
     num_planes: usize,
@@ -202,6 +222,7 @@ pub struct Interleaved<'a, S: Sample> {
     end: usize,
 }
 
+#[cfg(feature = "alloc")]
 impl<S: Sample> Interleaved<'_, S> {
     fn new(planes: &[Vec<S>], bound: Range<usize>) -> Interleaved<'_, S> {
         let num_planes = planes.len();
@@ -214,6 +235,7 @@ impl<S: Sample> Interleaved<'_, S> {
     }
 }
 
+#[cfg(feature = "alloc")]
 impl<S: Sample> Iterator for Interleaved<'_, S> {
     type Item = S;
 
@@ -231,6 +253,7 @@ impl<S: Sample> Iterator for Interleaved<'_, S> {
 }
 
 /// Trait for accessing immutable planar audio.
+#[cfg(feature = "alloc")]
 pub trait Audio<S: Sample> {
     /// Get the audio specification.
     fn spec(&self) -> &AudioSpec;
@@ -392,6 +415,7 @@ pub trait Audio<S: Sample> {
 }
 
 /// Trait for manipulating mutable planar audio.
+#[cfg(feature = "alloc")]
 pub trait AudioMut<S: Sample>: Audio<S> {
     /// Try to get a mutable slice to the audio plane at the canonical buffer index `idx`.
     fn plane_mut(&mut self, idx: usize) -> Option<&mut [S]>;
@@ -506,6 +530,7 @@ pub trait AudioMut<S: Sample>: Audio<S> {
 }
 
 /// Trait for marshalling planar audio to byte buffers.
+#[cfg(feature = "alloc")]
 pub trait AudioBytes<S: Sample + SampleBytes>: Audio<S> {
     /// Get the length in bytes of all samples if converted to a new sample format.
     fn byte_len_as<Sout>(&self) -> usize
@@ -694,6 +719,7 @@ pub trait AudioBytes<S: Sample + SampleBytes>: Audio<S> {
 }
 
 /// Trait for querying the maximum capacity in bytes for dynamically sized audio storage.
+#[cfg(feature = "alloc")]
 pub trait AudioBufferBytes<S: Sample + SampleBytes>: AudioBytes<S> {
     /// Get the maximum possible length in bytes of all samples after converting to a different
     /// sample format.

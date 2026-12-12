@@ -5,26 +5,22 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-use symphonia_core::errors::{Error, unsupported_error};
+use symphonia_core::errors::Error;
 use symphonia_core::support_format;
 
-use symphonia_core::audio::Channels;
 use symphonia_core::codecs::CodecParameters;
 use symphonia_core::codecs::audio::AudioCodecParameters;
 use symphonia_core::codecs::audio::well_known::CODEC_ID_AAC;
-use symphonia_core::errors::{Result, SeekErrorKind, decode_error, seek_error};
+use symphonia_core::errors::{Result, SeekErrorKind, seek_error};
 use symphonia_core::formats::prelude::*;
 use symphonia_core::formats::probe::{ProbeFormatData, ProbeableFormat, Score, Scoreable};
 use symphonia_core::formats::well_known::FORMAT_ID_ADTS;
 use symphonia_core::io::*;
 use symphonia_core::meta::{Metadata, MetadataLog};
 
-use symphonia_common::mpeg::audio::*;
+use crate::adts_frames::AdtsHeader;
 
 use alloc::{boxed::Box, vec::Vec};
-
-#[cfg(feature = "std")]
-use std::io::{Seek, SeekFrom};
 
 use log::{debug, info};
 
@@ -33,7 +29,6 @@ fn is_unexpected_eof(err: &Error) -> bool {
     matches!(err, Error::IoError(e) if is_eof(e))
 }
 
-#[cfg(not(feature = "std"))]
 use symphonia_core::io::SeekFrom;
 
 const SAMPLES_PER_AAC_PACKET: Duration = Duration::new(1024);
@@ -118,144 +113,6 @@ impl Scoreable for AdtsReader<'_> {
         let _ = AdtsHeader::read_no_resync(&mut src)?;
 
         Ok(Score::Supported(255))
-    }
-}
-
-#[derive(Debug)]
-#[allow(dead_code)]
-struct AdtsHeader {
-    /// Audio profile.
-    profile: AudioObjectType,
-    /// Audio channel configuration.
-    channels: Option<Channels>,
-    /// The sample rate in Hertz.
-    sample_rate: u32,
-    /// The length of the ADTS frame in bytes including the sync word, header, and payload. Maximum
-    /// value is 8kB.
-    frame_len: u16,
-    /// An optional CRC.
-    crc: Option<u16>,
-}
-
-impl AdtsHeader {
-    /// The size of the an ADTS header CRC.
-    pub const CRC_SIZE: u16 = 2;
-    /// The size of a ADTS header including the sync word and no a CRC.
-    pub const SIZE_NO_CRC: u16 = 7;
-    /// The size of a ADTS header including the sync word and CRC.
-    pub const SIZE_WITH_CRC: u16 = Self::SIZE_NO_CRC + Self::CRC_SIZE;
-
-    /// Read the body of a header at the current position of the reader.
-    fn read_body<B: ReadBytes>(reader: &mut B, has_crc: bool) -> Result<Self> {
-        // The length of the header.
-        let len = if has_crc { Self::SIZE_WITH_CRC } else { Self::SIZE_NO_CRC };
-
-        // Read the body of the header (no sync word).
-        let mut buf = [0; 7];
-        reader.read_buf_exact(&mut buf[..usize::from(len - 2)])?;
-
-        let mut bs = BitReaderLtr::new(&buf);
-
-        // Profile (audio object type).
-        let profile = match get_mpeg4_audio_object_type_by_index(bs.read_bits_leq32(2)? + 1) {
-            Some(p) => p,
-            None => return decode_error("adts: invalid audio object type"),
-        };
-
-        // Sample rate from sample rate index.
-        let sample_rate = match get_mpeg4_audio_sample_rate_by_index(bs.read_bits_leq32(4)?) {
-            Mpeg4AudioSampleRate::SampleRate(rate) => rate,
-            Mpeg4AudioSampleRate::Escape => return decode_error("adts: forbidden sample rate"),
-            Mpeg4AudioSampleRate::Invalid => return decode_error("adts: invalid sample rate"),
-        };
-
-        // Private bit.
-        bs.ignore_bit()?;
-
-        // Channel configuration.
-        let channels = match get_mpeg4_audio_channels_by_config_index(bs.read_bits_leq32(3)?) {
-            Mpeg4AudioChannels::Channels(channels) => Some(channels),
-            Mpeg4AudioChannels::Escape => None,
-            Mpeg4AudioChannels::Invalid => {
-                return decode_error("adts: invalid channel configuration");
-            }
-        };
-
-        // Originality, Home, Copyrighted ID bit, Copyright ID start bits. Only used for encoding.
-        bs.ignore_bits(4)?;
-
-        // The frame length = sync word + header + payload.
-        let frame_len = bs.read_bits_leq32(13)? as u16;
-
-        // The frame length must be large enough for the header.
-        if frame_len < len {
-            return decode_error("adts: invalid adts frame length");
-        }
-
-        // Buffer fullness.
-        let _fullness = bs.read_bits_leq32(11)?;
-
-        // Number of raw data blocks (AAC packets).
-        let raw_data_blocks = bs.read_bits_leq32(2)? + 1;
-
-        if raw_data_blocks > 1 {
-            // TODO: Support multiple AAC packets per ADTS packet.
-            return unsupported_error("adts: only 1 aac frame per adts packet is supported");
-        }
-
-        // The CRC, if the CRC is provided.
-        let crc = if has_crc { Some(bs.read_bits_leq32(16)? as u16) } else { None };
-
-        Ok(AdtsHeader { profile, channels, sample_rate, frame_len, crc })
-    }
-
-    /// Returns true if the provided word is a valid sync word.
-    #[inline(always)]
-    fn is_sync_word(sync: u16) -> bool {
-        (sync & 0xfff6) == 0xfff0
-    }
-
-    /// Resync the reader to the next sync word.
-    fn sync<B: ReadBytes>(reader: &mut B) -> Result<u16> {
-        let mut sync = 0;
-
-        while !Self::is_sync_word(sync) {
-            sync = (sync << 8) | u16::from(reader.read_u8()?);
-        }
-
-        Ok(sync)
-    }
-
-    /// Read a header from the current position of the reader.
-    fn read_no_resync<B: ReadBytes>(reader: &mut B) -> Result<Self> {
-        let sync = reader.read_be_u16()?;
-
-        if !Self::is_sync_word(sync) {
-            return decode_error("adts: invalid frame sync word");
-        }
-
-        // "Protection absent" set to 0 if CRC is present.
-        Self::read_body(reader, sync & 1 == 0)
-    }
-
-    /// Resync the reader if required, and read a header.
-    fn read<B: ReadBytes>(reader: &mut B) -> Result<Self> {
-        let sync = AdtsHeader::sync(reader)?;
-
-        // "Protection absent" set to 0 if CRC is present.
-        Self::read_body(reader, sync & 1 == 0)
-    }
-
-    /// Get the length of the header including the sync word.
-    #[inline]
-    fn header_len(&self) -> u16 {
-        Self::SIZE_NO_CRC + if self.crc.is_some() { Self::CRC_SIZE } else { 0 }
-    }
-
-    /// Get the length of the payload.
-    #[inline]
-    fn payload_len(&self) -> u16 {
-        self.frame_len - self.header_len()
     }
 }
 
@@ -355,11 +212,11 @@ impl FormatReader for AdtsReader<'_> {
         if required_ts < self.next_packet_ts {
             // If the reader is not seekable then only forward seeks are possible.
             if self.reader.is_seekable() {
-                let seeked_pos = self.reader.seek(SeekFrom::Start(self.first_frame_pos))?;
+                let actual_pos = self.reader.seek_stream(SeekFrom::Start(self.first_frame_pos))?;
 
-                // Since the elementary stream has no timestamp information, the position seeked
+                // Since the elementary stream has no timestamp information, the position sought
                 // to must be exactly as requested.
-                if seeked_pos != self.first_frame_pos {
+                if actual_pos != self.first_frame_pos {
                     return seek_error(SeekErrorKind::Unseekable);
                 }
             }
@@ -466,7 +323,7 @@ fn approximate_frame_count(mut source: &mut MediaSourceStream<'_>) -> Result<Opt
                     continue;
                 }
 
-                if source.seek(SeekFrom::Start(new_pos)).is_err() {
+                if source.seek_stream(SeekFrom::Start(new_pos)).is_err() {
                     break;
                 }
 
@@ -487,7 +344,7 @@ fn approximate_frame_count(mut source: &mut MediaSourceStream<'_>) -> Result<Opt
             }
         }
 
-        let _ = source.seek(SeekFrom::Start(original_pos))?;
+        let _ = source.seek_stream(SeekFrom::Start(original_pos))?;
     }
 
     debug!("adts: parsed {n_bytes} of {remaining_len} bytes to approximate duration");

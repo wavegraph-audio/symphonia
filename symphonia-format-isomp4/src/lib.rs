@@ -14,12 +14,22 @@
 #![allow(clippy::manual_range_contains)]
 #![cfg_attr(not(feature = "std"), no_std)]
 
+#[cfg(feature = "alloc")]
 #[macro_use]
 extern crate alloc;
 
+#[cfg(feature = "alloc")]
 mod atoms;
+#[cfg(feature = "alloc")]
 mod demuxer;
+#[cfg(feature = "alloc")]
 mod fp;
+#[cfg(feature = "alloc")]
 mod stream;
 
+#[cfg(feature = "alloc")]
 pub use demuxer::IsoMp4Reader;
+
+mod m4a;
+
+pub use m4a::M4aReader;

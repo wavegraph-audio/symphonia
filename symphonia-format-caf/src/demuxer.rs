@@ -5,13 +5,9 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-#[cfg(feature = "std")]
-use std::io::{Seek, SeekFrom};
-
 use alloc::{boxed::Box, vec::Vec};
 use core::num::NonZero;
 
-#[cfg(not(feature = "std"))]
 use symphonia_core::io::SeekFrom;
 
 use crate::chunks::*;
@@ -242,7 +238,7 @@ impl FormatReader for CafReader<'_> {
                         / if is_uncompressed { 1 } else { frames_per_packet };
 
                 if self.reader.is_seekable() {
-                    self.reader.seek(SeekFrom::Start(seek_pos))?;
+                    self.reader.seek_stream(SeekFrom::Start(seek_pos))?;
                 }
                 else {
                     let current_pos = self.reader.pos();
@@ -287,7 +283,7 @@ impl FormatReader for CafReader<'_> {
                 let seek_pos = self.data_start_pos + seek_packet.data_offset;
 
                 if self.reader.is_seekable() {
-                    self.reader.seek(SeekFrom::Start(seek_pos))?;
+                    self.reader.seek_stream(SeekFrom::Start(seek_pos))?;
                 }
                 else {
                     let current_pos = self.reader.pos();
@@ -571,7 +567,7 @@ impl<'s> CafReader<'s> {
                     // If we've reached the end of the file, then the Audio Data chunk should have
                     // had a defined size, and we should seek to the start of the audio data.
                     if self.data_len.is_some() {
-                        self.reader.seek(SeekFrom::Start(self.data_start_pos))?;
+                        self.reader.seek_stream(SeekFrom::Start(self.data_start_pos))?;
                     }
                     break;
                 }

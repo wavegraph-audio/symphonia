@@ -17,7 +17,6 @@ use alloc::string::ToString;
 #[cfg(not(feature = "std"))]
 use alloc::sync::Arc;
 
-#[cfg(not(feature = "std"))]
 use num_traits::float::Float;
 
 use symphonia_core::meta::{RawTag, RawTagSubField, RawValue, StandardTag};
@@ -537,7 +536,7 @@ fn parse_rating(value: &Arc<String>) -> Option<StandardTag> {
     // 0.0 - 5.0 rating scale to PPM.
     match value.parse::<f32>() {
         Ok(num) if num <= 5.0 => {
-            let ppm = (200_000.0 * num).round() as u32;
+            let ppm = Float::round(200_000.0 * num) as u32;
             Some(StandardTag::Rating(ppm))
         }
         _ => None,

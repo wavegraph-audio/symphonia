@@ -11,20 +11,27 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-use alloc::{boxed::Box, vec::Vec};
+use core::ops::Range;
 
-use symphonia_core::audio::{
-    AsGenericAudioBufferRef, AudioBuffer, AudioSpec, GenericAudioBufferRef,
-};
-use symphonia_core::codecs::CodecInfo;
-use symphonia_core::codecs::audio::well_known::CODEC_ID_AAC;
-use symphonia_core::codecs::audio::{AudioCodecParameters, AudioDecoderOptions};
-use symphonia_core::codecs::audio::{AudioDecoder, FinalizeResult};
-use symphonia_core::codecs::registry::{RegisterableAudioDecoder, SupportedAudioCodec};
-use symphonia_core::errors::{Result, unsupported_error};
+use symphonia_core::audio::{AudioSpec, Channels, PlanarAudioOutput};
+use symphonia_core::codecs::audio::{AudioDecoderOptions, AudioFrameDecoder};
+use symphonia_core::errors::{Error, Result, unsupported_error};
 use symphonia_core::io::{BitReaderLtr, FiniteBitStream, ReadBitsLtr};
 use symphonia_core::packet::PacketRef;
-use symphonia_core::{codec_profile, support_audio_codec};
+
+#[cfg(feature = "alloc")]
+use alloc::boxed::Box;
+#[cfg(feature = "alloc")]
+use symphonia_core::{
+    audio::{AsGenericAudioBufferRef, AudioBuffer, GenericAudioBufferRef},
+    codec_profile,
+    codecs::{
+        CodecInfo,
+        audio::{AudioCodecParameters, AudioDecoder, FinalizeResult, well_known::CODEC_ID_AAC},
+        registry::{RegisterableAudioDecoder, SupportedAudioCodec},
+    },
+    support_audio_codec,
+};
 
 use symphonia_common::mpeg::audio::{AudioObjectType, AudioSpecificConfig};
 
@@ -33,101 +40,96 @@ mod common;
 mod cpe;
 mod dsp;
 mod ics;
-mod window;
+// Floating-point literals in these generated lookup tables are correctly rounded.
+#[allow(clippy::approx_constant)]
+mod tables {
+    use symphonia_core::dsp::complex::Complex;
+    include!(concat!(env!("OUT_DIR"), "/tables.rs"));
+}
 
 use common::*;
 
-/// Advanced Audio Coding (AAC) decoder.
-///
-/// Implements a decoder for Advanced Audio Decoding Low-Complexity (AAC-LC) as defined in
-/// ISO/IEC 13818-7 and ISO/IEC 14496-3.
-pub struct AacDecoder {
-    // info: NACodecInfoRef,
-    asc: AudioSpecificConfig,
-    pairs: Vec<cpe::ChannelPair>,
+/// AAC-LC decoder for mono or stereo packets containing 1,024 PCM frames per channel.
+/// Decoder history and transform scratch are inline; the destination owns its PCM planes.
+pub struct AacFrameDecoder {
+    spec: Option<AudioSpec>,
+    opts: AudioDecoderOptions,
+    pair: cpe::ChannelPair,
     dsp: dsp::Dsp,
-    sbinfo: GASubbandInfo,
-    params: AudioCodecParameters,
-    buf: AudioBuffer<f32>,
+    stereo_element: Option<bool>,
 }
 
-impl AacDecoder {
-    pub fn try_new(params: &AudioCodecParameters, _opts: &AudioDecoderOptions) -> Result<Self> {
-        // This decoder only supports AAC.
-        if params.codec != CODEC_ID_AAC {
-            return unsupported_error("aac: invalid codec");
+impl Default for AacFrameDecoder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl AacFrameDecoder {
+    /// Reserve decoder storage. An embedded caller can initialize this value in static storage
+    /// and configure it in place when a stream opens.
+    pub const fn new() -> Self {
+        Self {
+            spec: None,
+            opts: AudioDecoderOptions::DEFAULT,
+            pair: cpe::ChannelPair::new(),
+            dsp: dsp::Dsp::new(),
+            stereo_element: None,
         }
-
-        // If extra data present, parse the audio specific config
-        let asc = if let Some(extra_data_buf) = &params.extra_data {
-            validate!(extra_data_buf.len() >= 2);
-            AudioSpecificConfig::read(extra_data_buf)?
-        }
-        else {
-            // Otherwise, assume there is no ASC and use the codec parameters for ADTS.
-            let mut asc = AudioSpecificConfig::default();
-
-            asc.object_type = AudioObjectType::Lc;
-            asc.samples = 1024;
-
-            asc.sample_rate = match params.sample_rate {
-                Some(rate) => rate,
-                None => return unsupported_error("aac: sample rate is required"),
-            };
-
-            asc.channels = params.channels.clone();
-
-            asc
-        };
-
-        // The channel configuration must be known.
-        //
-        // TODO: Support getting this from program configuration element (PCE). However, this would
-        // require deferring the rest of the initialization until the PCE has been read.
-        let channels = match &asc.channels {
-            Some(channels) => channels.clone(),
-            _ => return unsupported_error("aac: channels or channel layout is required"),
-        };
-
-        // Check complexity.
-        if asc.object_type != AudioObjectType::Lc
-            || asc.sbr_present
-            || channels.count() > 2
-            || asc.samples != 1024
-        {
-            return unsupported_error("aac: aac too complex");
-        }
-
-        // Clone and amend the codec parameters with information from the extra data.
-        let mut params = params.clone();
-
-        params.with_channels(channels.clone()).with_sample_rate(asc.sample_rate);
-
-        let sbinfo = GASubbandInfo::find(asc.sample_rate);
-
-        let buf = AudioBuffer::new(AudioSpec::new(asc.sample_rate, channels), asc.samples);
-
-        Ok(AacDecoder { asc, pairs: Vec::new(), dsp: dsp::Dsp::new(), sbinfo, params, buf })
     }
 
-    fn set_pair(&mut self, pair_no: usize, channel: usize, pair: bool) -> Result<()> {
-        if self.pairs.len() <= pair_no {
-            self.pairs.push(cpe::ChannelPair::new(pair, channel, self.sbinfo));
-        }
-        else {
-            validate!(self.pairs[pair_no].channel == channel);
-            validate!(self.pairs[pair_no].is_pair == pair);
-        }
+    /// Open a raw AAC-LC track using its MPEG-4 AudioSpecificConfig.
+    pub fn try_new(config: &[u8], opts: &AudioDecoderOptions) -> Result<Self> {
+        let mut decoder = Self::new();
+        decoder.configure(config, opts)?;
+        Ok(decoder)
+    }
 
-        let max_channels = self.asc.channels.as_ref().map_or(0, |channels| channels.count());
-        validate!(if pair { channel + 1 } else { channel } < max_channels);
+    /// Configure an existing decoder for a new track and reset channel history.
+    pub fn configure(&mut self, config: &[u8], opts: &AudioDecoderOptions) -> Result<()> {
+        self.configure_asc(AudioSpecificConfig::read(config)?, opts)
+    }
 
+    fn configure_asc(
+        &mut self,
+        asc: AudioSpecificConfig,
+        opts: &AudioDecoderOptions,
+    ) -> Result<()> {
+        if asc.object_type != AudioObjectType::Lc
+            || asc.sbr_present
+            || asc.ps_present
+            || asc.samples != 1024
+        {
+            return unsupported_error("aac: expected 1024-sample AAC-LC");
+        }
+        self.configure_lc(asc.sample_rate, asc.channels, opts)
+    }
+
+    pub(crate) fn configure_lc(
+        &mut self,
+        rate: u32,
+        channels: Option<Channels>,
+        opts: &AudioDecoderOptions,
+    ) -> Result<()> {
+        let channels = channels.ok_or(Error::Unsupported("aac: channel layout is required"))?;
+        if !(1..=2).contains(&channels.count()) || rate == 0 {
+            return unsupported_error("aac: expected mono or stereo AAC-LC");
+        }
+        self.pair.set_bands(GASubbandInfo::find(rate));
+        self.spec = Some(AudioSpec::new(rate, channels));
+        self.opts = *opts;
+        self.stereo_element = None;
         Ok(())
     }
 
-    fn decode_ga<B: ReadBitsLtr + FiniteBitStream>(&mut self, bs: &mut B) -> Result<()> {
-        let mut cur_pair = 0;
+    fn decode_ga<B: ReadBitsLtr + FiniteBitStream>(
+        &mut self,
+        bs: &mut B,
+        rate: u32,
+        planes: &mut [&mut [f32]],
+    ) -> Result<()> {
         let mut cur_ch = 0;
+        let mut stereo_element = false;
         while bs.bits_left() > 3 {
             let id = bs.read_bits_leq32(3)?;
 
@@ -135,17 +137,18 @@ impl AacDecoder {
                 0 => {
                     // ID_SCE
                     let _tag = bs.read_bits_leq32(4)?;
-                    self.set_pair(cur_pair, cur_ch, false)?;
-                    self.pairs[cur_pair].decode_ga_sce(bs, self.asc.object_type)?;
-                    cur_pair += 1;
+                    validate!(cur_ch < planes.len() && self.stereo_element != Some(true));
+                    self.pair.decode_ga_sce(bs, AudioObjectType::Lc, cur_ch)?;
                     cur_ch += 1;
                 }
                 1 => {
                     // ID_CPE
                     let _tag = bs.read_bits_leq32(4)?;
-                    self.set_pair(cur_pair, cur_ch, true)?;
-                    self.pairs[cur_pair].decode_ga_cpe(bs, self.asc.object_type)?;
-                    cur_pair += 1;
+                    validate!(
+                        cur_ch == 0 && planes.len() == 2 && self.stereo_element != Some(false)
+                    );
+                    stereo_element = true;
+                    self.pair.decode_ga_cpe(bs, AudioObjectType::Lc)?;
                     cur_ch += 2;
                 }
                 2 => {
@@ -155,9 +158,8 @@ impl AacDecoder {
                 3 => {
                     // ID_LFE
                     let _tag = bs.read_bits_leq32(4)?;
-                    self.set_pair(cur_pair, cur_ch, false)?;
-                    self.pairs[cur_pair].decode_ga_sce(bs, self.asc.object_type)?;
-                    cur_pair += 1;
+                    validate!(cur_ch < planes.len() && self.stereo_element != Some(true));
+                    self.pair.decode_ga_sce(bs, AudioObjectType::Lc, cur_ch)?;
                     cur_ch += 1;
                 }
                 4 => {
@@ -185,29 +187,8 @@ impl AacDecoder {
                         count -= 1;
                     }
 
-                    // Check if the ID_FIL element contains SBR data. Note that ID_FIL elements with
-                    // SBR data may not contain other extension payloads.
-                    if count > 0 {
-                        let ext_type = bs.read_bits_leq32(4)?;
-
-                        match ext_type {
-                            // EXT_SBR_DATA (0xd)
-                            // EXT_SBR_DATA_CRC (0xe)
-                            0xd | 0xe => self.asc.sbr_present = true,
-                            // EXT_FILL (0x0)
-                            // EXT_FILL_DATA (0x1)
-                            // EXT_DATA_ELEMENT (0x2)
-                            // EXT_DYNAMIC_RANGE (0xb)
-                            // EXT_SAC_DATA (0xc)
-                            _ => (),
-                        }
-
-                        // Ignore extension payload(s).
-                        bs.ignore_bits(4)?;
-                        for _ in 0..count - 1 {
-                            bs.ignore_bits(8)?;
-                        }
-                    }
+                    // Fill extensions do not change AAC-LC core output.
+                    bs.ignore_bits((count as u32) * 8)?;
                 }
                 7 => {
                     // ID_TERM
@@ -216,42 +197,87 @@ impl AacDecoder {
                 _ => unreachable!(),
             };
         }
-        let rate_idx = GASubbandInfo::find_idx(self.asc.sample_rate);
-        for pair in 0..cur_pair {
-            self.pairs[pair].synth_audio(&mut self.dsp, &mut self.buf, rate_idx);
-        }
-        Ok(())
-    }
-
-    // fn flush(&mut self) {
-    //     for pair in self.pairs.iter_mut() {
-    //         pair.ics[0].delay = [0.0; 1024];
-    //         pair.ics[1].delay = [0.0; 1024];
-    //     }
-    // }
-
-    fn decode_inner(&mut self, packet: &PacketRef<'_>) -> Result<()> {
-        // Clear the audio output buffer.
-        self.buf.clear();
-        self.buf.render_uninit(None);
-
-        let mut bs = BitReaderLtr::new(packet.data);
-
-        // Choose decode step based on the object type.
-        match self.asc.object_type {
-            AudioObjectType::Lc => self.decode_ga(&mut bs)?,
-            _ => return unsupported_error("aac: object type"),
-        }
-
+        validate!(cur_ch == planes.len());
+        self.stereo_element = Some(stereo_element);
+        self.pair.synth_audio(&mut self.dsp, planes, GASubbandInfo::find_idx(rate));
         Ok(())
     }
 }
 
+impl AudioFrameDecoder for AacFrameDecoder {
+    type Sample = f32;
+
+    fn spec(&self) -> Option<&AudioSpec> {
+        self.spec.as_ref()
+    }
+
+    fn reset(&mut self) {
+        self.pair.reset();
+        self.stereo_element = None;
+    }
+
+    fn decode_into<O: PlanarAudioOutput<f32> + ?Sized>(
+        &mut self,
+        packet: &PacketRef<'_>,
+        output: &mut O,
+    ) -> Result<Range<usize>> {
+        let spec = self.spec.as_ref().ok_or(Error::Unsupported("aac: missing configuration"))?;
+        let rate = spec.rate();
+        let mut planes: [&mut [f32]; 2] = Default::default();
+        let planes = &mut planes[..spec.channels().count()];
+        {
+            let mut available = output.prepare_planes(spec, 1024)?;
+            for plane in &mut *planes {
+                *plane = available
+                    .next()
+                    .and_then(|plane| plane.get_mut(..1024))
+                    .ok_or(Error::LimitError("aac: insufficient output space"))?;
+            }
+        }
+        self.decode_ga(&mut BitReaderLtr::new(packet.data), rate, planes)?;
+        if !self.opts.gapless {
+            return Ok(0..1024);
+        }
+        let end = 1024 - packet.trim_end.get().min(1024) as usize;
+        Ok(packet.trim_start.get().min(end as u64) as usize..end)
+    }
+}
+
+/// Registry-backed AAC-LC decoder with an owned PCM buffer.
+#[cfg(feature = "alloc")]
+pub struct AacDecoder {
+    decoder: Box<AacFrameDecoder>,
+    params: AudioCodecParameters,
+    buf: AudioBuffer<f32>,
+}
+
+#[cfg(feature = "alloc")]
+impl AacDecoder {
+    pub fn try_new(params: &AudioCodecParameters, opts: &AudioDecoderOptions) -> Result<Self> {
+        if params.codec != CODEC_ID_AAC {
+            return unsupported_error("aac: invalid codec");
+        }
+        let mut decoder = Box::new(AacFrameDecoder::new());
+        if let Some(extra) = &params.extra_data {
+            decoder.configure(extra, opts)?;
+        }
+        else {
+            let rate =
+                params.sample_rate.ok_or(Error::Unsupported("aac: sample rate is required"))?;
+            decoder.configure_lc(rate, params.channels.clone(), opts)?;
+        }
+        let spec = decoder.spec().expect("configured decoder");
+        let mut params = params.clone();
+        params.with_channels(spec.channels().clone()).with_sample_rate(spec.rate());
+        let buf = AudioBuffer::new(spec.clone(), 1024);
+        Ok(Self { params, decoder, buf })
+    }
+}
+
+#[cfg(feature = "alloc")]
 impl AudioDecoder for AacDecoder {
     fn reset(&mut self) {
-        for pair in self.pairs.iter_mut() {
-            pair.reset();
-        }
+        self.decoder.reset();
     }
 
     fn codec_info(&self) -> &CodecInfo {
@@ -264,12 +290,14 @@ impl AudioDecoder for AacDecoder {
     }
 
     fn decode_ref(&mut self, packet: &PacketRef<'_>) -> Result<GenericAudioBufferRef<'_>> {
-        if let Err(e) = self.decode_inner(packet) {
-            self.buf.clear();
-            Err(e)
-        }
-        else {
-            Ok(self.buf.as_generic_audio_buffer_ref())
+        match self.decoder.decode_into(packet, &mut self.buf) {
+            // The registry decoder has historically returned the full AAC frame, including
+            // encoder priming and padding. Preserve that timeline for existing callers.
+            Ok(_) => Ok(self.buf.as_generic_audio_buffer_ref()),
+            Err(err) => {
+                self.buf.clear();
+                Err(err)
+            }
         }
     }
 
@@ -282,6 +310,7 @@ impl AudioDecoder for AacDecoder {
     }
 }
 
+#[cfg(feature = "alloc")]
 impl RegisterableAudioDecoder for AacDecoder {
     fn try_registry_new(
         params: &AudioCodecParameters,

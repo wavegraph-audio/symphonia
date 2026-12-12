@@ -93,6 +93,29 @@ macro_rules! decl_bitset {
 
 decl_bitset!(BitSet256, 256);
 
+/// Scalar and vector lookup operations shared by both codebook representations.
+pub(crate) trait Book {
+    fn dimensions(&self) -> u16;
+    fn scalar(
+        &self,
+        bits: &mut symphonia_core::io::BitReaderRtl<'_>,
+    ) -> symphonia_core::errors::Result<u32>;
+    fn vector<'a>(
+        &'a self,
+        bits: &mut symphonia_core::io::BitReaderRtl<'_>,
+        scratch: &'a mut [f32; 32],
+    ) -> symphonia_core::errors::Result<&'a [f32]>;
+}
+
+pub(crate) trait Books {
+    type Entry<'a>: Book
+    where
+        Self: 'a;
+
+    fn len(&self) -> usize;
+    fn book(&self, index: usize) -> Self::Entry<'_>;
+}
+
 #[cfg(test)]
 mod tests {
     use super::BitSet256;
@@ -123,9 +146,7 @@ mod tests {
 
         assert_eq!(bitset.count(), 0);
 
-        if let Some(_) = bitset.iter().next() {
-            panic!("Should be empty!");
-        }
+        assert!(bitset.iter().next().is_none());
 
         bitset.set(1);
         bitset.set(2);

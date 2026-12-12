@@ -5,329 +5,205 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-use alloc::{boxed::Box, string::String};
-use core::cmp;
-use core::convert::TryInto;
-use core::num::Wrapping;
-
+use core::{cmp, convert::TryInto, num::Wrapping, ops::Range};
 use symphonia_common::xiph::audio::flac::StreamInfo;
-use symphonia_core::audio::{
-    AsGenericAudioBufferRef, AudioBuffer, AudioMut, AudioSpec, GenericAudioBufferRef,
-};
-use symphonia_core::codecs::CodecInfo;
-use symphonia_core::codecs::audio::well_known::CODEC_ID_FLAC;
-use symphonia_core::codecs::audio::{AudioCodecParameters, AudioDecoderOptions};
-use symphonia_core::codecs::audio::{AudioDecoder, FinalizeResult, VerificationCheck};
-use symphonia_core::codecs::registry::{RegisterableAudioDecoder, SupportedAudioCodec};
+use symphonia_core::audio::{AudioSpec, PlanarAudioOutput};
+use symphonia_core::checksum::Crc16Ansi;
+use symphonia_core::codecs::audio::{AudioDecoderOptions, AudioFrameDecoder, FinalizeResult};
 use symphonia_core::errors::{Error, Result, decode_error, unsupported_error};
-use symphonia_core::io::{BitReaderLtr, BufReader, ReadBitsLtr};
+use symphonia_core::io::{BitReaderLtr, BufReader, FiniteBitStream, Monitor, ReadBitsLtr};
 use symphonia_core::packet::PacketRef;
-use symphonia_core::support_audio_codec;
 use symphonia_core::util::bits::sign_extend_leq32_to_i32;
-
-use log::{debug, log_enabled, warn};
 
 use super::frame::*;
 use super::validate::Validator;
 
-fn decorrelate_left_side(left: &[i32], side: &mut [i32]) {
-    for (s, l) in side.iter_mut().zip(left) {
-        *s = *l - *s;
-    }
+/// FLAC packet decoder with caller-owned output. The decoded samples are left-aligned in `i32`.
+///
+/// A packet contains one complete FLAC frame including its CRC-16. Configure the decoder once
+/// from the track's STREAMINFO metadata. No audio buffers or predictor history are retained.
+pub struct FlacFrameDecoder {
+    spec: AudioSpec,
+    bits_per_sample: u32,
+    max_frames: u16,
+    gapless: bool,
+    validator: Option<Validator>,
+    expected_md5: Option<[u8; 16]>,
 }
 
-fn decorrelate_mid_side(mid: &mut [i32], side: &mut [i32]) {
-    for (m, s) in mid.iter_mut().zip(side) {
-        // Mid (M) is given as M = L/2 + R/2, while Side (S) is given as S = L - R.
-        //
-        // To calculate the individual channels, the following equations can be used:
-        //      - L = S/2 + M
-        //      - R = M - S/2
-        //
-        // Ideally, this would work, but since samples are represented as integers, division yields
-        // the floor of the divided value. Therefore, the channel restoration equations actually
-        // yield:
-        //      - L = floor(S/2) + M
-        //      - R = M - floor(S/2)
-        //
-        // This will produce incorrect samples whenever the sample S is odd. For example:
-        //      - 2/2 = 1
-        //      - 3/2 = 1 (should be 2 if rounded!)
-        //
-        // To get the proper rounding behaviour, the solution is to add one to the result if S is
-        // odd:
-        //      - L = floor(S/2) + M + (S%2) = M + (S%2) + floor(S/2)
-        //      - R = M - floor(S/2) + (S%2) = M + (S%2) - floor(S/2)
-        //
-        // Further, to prevent loss of accuracy, instead of dividing S/2 and adding or subtracting
-        // it from M, multiply M*2, then add or subtract S, and then divide the whole result by 2.
-        // This gives one extra bit of precision for the intermediate computations.
-        //
-        // Conveniently, since M should be doubled, the LSB will always be 0. This allows S%2 to
-        // be added simply by bitwise ORing S&1 to M<<1.
-        //
-        // Therefore the final equations yield:
-        //      - L = (2*M + (S%2) + S) / 2
-        //      - R = (2*M + (S%2) - S) / 2
-        let mid = (*m << 1) | (*s & 1);
-        let side = *s;
-        *m = (mid + side) >> 1;
-        *s = (mid - side) >> 1;
-    }
-}
-
-fn decorrelate_right_side(right: &[i32], side: &mut [i32]) {
-    for (s, r) in side.iter_mut().zip(right) {
-        *s += *r;
-    }
-}
-
-/// Free Lossless Audio Codec (FLAC) decoder.
-pub struct FlacDecoder {
-    params: AudioCodecParameters,
-    is_validating: bool,
-    validator: Validator,
-    buf: AudioBuffer<i32>,
-}
-
-impl FlacDecoder {
-    pub fn try_new(params: &AudioCodecParameters, options: &AudioDecoderOptions) -> Result<Self> {
-        // This decoder only supports FLAC.
-        if params.codec != CODEC_ID_FLAC {
-            return unsupported_error("flac: invalid codec");
+impl FlacFrameDecoder {
+    /// Configure the output and optional whole-stream MD5 verification.
+    pub fn try_new(info: &StreamInfo, opts: &AudioDecoderOptions) -> Result<Self> {
+        if !(1..=8).contains(&info.channels.count())
+            || !(4..=32).contains(&info.bits_per_sample)
+            || info.block_len_min < 16
+            || info.block_len_max < info.block_len_min
+            || !(1..=0xf_ffff).contains(&info.sample_rate)
+        {
+            return decode_error("flac: invalid STREAMINFO parameters");
         }
-
-        // Obtain the extra data.
-        let extra_data = match params.extra_data.as_ref() {
-            Some(buf) => buf,
-            _ => return unsupported_error("flac: missing extra data"),
-        };
-
-        // Read the stream information block.
-        let info = StreamInfo::read(&mut BufReader::new(extra_data))?;
-
-        // Clone the codec parameters so that the parameters can be supplemented and/or amended.
-        let mut params = params.clone();
-
-        // Amend the provided codec parameters with information from the stream information block.
-        params
-            .with_sample_rate(info.sample_rate)
-            .with_bits_per_sample(info.bits_per_sample)
-            .with_max_frames_per_packet(u64::from(info.block_len_max))
-            .with_channels(info.channels.clone());
-
-        if let Some(md5) = info.md5 {
-            params.with_verification_code(VerificationCheck::Md5(md5));
-        }
-
-        let spec = AudioSpec::new(info.sample_rate, info.channels.clone());
-        let buf = AudioBuffer::new(spec, usize::from(info.block_len_max));
-
-        // TODO: Verify packet integrity if the demuxer is not.
-        // if !params.packet_data_integrity {
-        //     return unsupported_error("flac: packet integrity is required");
-        // }
-
-        Ok(FlacDecoder {
-            params,
-            is_validating: options.verify,
-            validator: Default::default(),
-            buf,
+        Ok(Self {
+            spec: AudioSpec::new(info.sample_rate, info.channels.clone()),
+            bits_per_sample: info.bits_per_sample,
+            max_frames: info.block_len_max,
+            gapless: opts.gapless,
+            validator: opts.verify.then(Validator::default),
+            expected_md5: info.md5,
         })
     }
 
-    fn decode_inner(&mut self, packet: &PacketRef<'_>) -> Result<()> {
-        let mut reader = packet.as_buf_reader();
+    /// Output rate and FLAC channel layout.
+    pub fn spec(&self) -> &AudioSpec {
+        &self.spec
+    }
 
-        // Synchronize to a frame and get the synchronization code.
-        let sync = sync_frame(&mut reader)?;
-
-        let header = read_frame_header(&mut reader, sync)?;
-
-        // Use the bits per sample and sample rate as stated in the frame header, falling back to
-        // the stream information if provided. If neither are available, return an error.
-        let bits_per_sample = if let Some(bps) = header.bits_per_sample {
-            bps
+    /// Restart optional whole-stream verification. Each FLAC frame decodes independently.
+    pub fn reset(&mut self) {
+        if let Some(validator) = &mut self.validator {
+            *validator = Validator::default();
         }
-        else if let Some(bps) = self.params.bits_per_sample {
-            bps
+    }
+
+    /// Compare the decoded stream against its STREAMINFO MD5, if both are available.
+    pub fn finalize(&self) -> FinalizeResult {
+        let verify_ok = self
+            .validator
+            .as_ref()
+            .zip(self.expected_md5)
+            .map(|(validator, expected)| validator.md5() == expected);
+        FinalizeResult { verify_ok }
+    }
+
+    /// Decode a complete FLAC frame and return the playable range in each output plane.
+    ///
+    /// Each plane must hold the frame's untrimmed block size. On a capacity error, the same
+    /// packet can be retried. Discard the output on any other error.
+    pub fn decode_into<O: PlanarAudioOutput<i32> + ?Sized>(
+        &mut self,
+        packet: &PacketRef<'_>,
+        output: &mut O,
+    ) -> Result<Range<usize>> {
+        let body_len = packet
+            .data
+            .len()
+            .checked_sub(2)
+            .ok_or(Error::DecodeError("flac: missing frame checksum"))?;
+        let mut crc = Crc16Ansi::new(0);
+        crc.process_buf_bytes(packet.data);
+        if crc.crc() != 0 && cfg!(not(fuzzing)) {
+            return decode_error("flac: invalid frame checksum");
+        }
+
+        let mut reader = BufReader::new(&packet.data[..body_len]);
+        let header = read_packet_header(&mut reader)?;
+        let channels = self.spec.channels().count();
+        if !header.matches(self.spec.rate(), self.bits_per_sample, channels, self.max_frames) {
+            return decode_error("flac: frame disagrees with STREAMINFO");
+        }
+        let frames = usize::from(header.block_num_samples);
+        let mut planes: [&mut [i32]; 8] = Default::default();
+        let planes = &mut planes[..channels];
+        let mut writable = output.prepare_planes(&self.spec, frames)?;
+        for plane in &mut *planes {
+            *plane = writable
+                .next()
+                .and_then(|p| p.get_mut(..frames))
+                .ok_or(Error::LimitError("flac: insufficient output space"))?;
+        }
+
+        let mut bs = BitReaderLtr::new(reader.read_buf_bytes_available_ref());
+        self.read_channels(&mut bs, &header.channel_assignment, planes)?;
+        let padding = bs.bits_left();
+        if padding > 7 || (padding != 0 && bs.read_bits_leq32(padding as u32)? != 0) {
+            return decode_error("flac: invalid frame padding or length");
+        }
+        if let Some(validator) = &mut self.validator {
+            validator.update(planes, self.bits_per_sample);
+        }
+        for plane in &mut *planes {
+            samples_shl(32 - self.bits_per_sample, plane);
+        }
+
+        if self.gapless {
+            let end = frames - packet.trim_end.get().min(frames as u64) as usize;
+            let start = packet.trim_start.get().min(end as u64) as usize;
+            Ok(start..end)
         }
         else {
-            return decode_error("flac: bits per sample not provided");
+            Ok(0..frames)
+        }
+    }
+
+    fn read_channels(
+        &self,
+        bs: &mut BitReaderLtr<'_>,
+        assignment: &ChannelAssignment,
+        planes: &mut [&mut [i32]],
+    ) -> Result<()> {
+        let bps = self.bits_per_sample;
+        if matches!(assignment, ChannelAssignment::Independent(_)) {
+            for plane in planes {
+                read_subframe(bs, bps, plane)?;
+            }
+            return Ok(());
+        }
+        let [first, second] = planes
+        else {
+            return decode_error("flac: invalid stereo channel assignment");
         };
-        if bits_per_sample > u32::BITS {
-            return decode_error("flac: invalid bit width");
-        }
-
-        // trace!("frame: [{:?}] strategy={:?}, n_samples={}, bps={}, channels={:?}",
-        //     header.block_sequence,
-        //     header.blocking_strategy,
-        //     header.block_num_samples,
-        //     bits_per_sample,
-        //     &header.channel_assignment);
-
-        // Reserve a writeable chunk in the buffer equal to the number of samples in the block.
-        if header.block_num_samples as usize > self.buf.capacity() {
-            return decode_error("flac: allocation would overflow buffer");
-        }
-        self.buf.clear();
-        self.buf.render_uninit(Some(header.block_num_samples as usize));
-
-        // Only Bitstream reading for subframes.
-        {
-            // Sub-frames don't have any byte-aligned content, so use a BitReader.
-            let mut bs = BitReaderLtr::new(reader.read_buf_bytes_available_ref());
-
-            // Read each subframe based on the channel assignment into a planar buffer.
-            match header.channel_assignment {
-                ChannelAssignment::Independant(channels) => {
-                    for i in 0..channels as usize {
-                        read_subframe(
-                            &mut bs,
-                            bits_per_sample,
-                            self.buf
-                                .plane_mut(i)
-                                .ok_or(Error::DecodeError("flac: unexpected channel assignment"))?,
-                        )?;
-                    }
-                }
-                // For Left/Side, Mid/Side, and Right/Side channel configurations, the Side
-                // (Difference) channel requires an extra bit per sample.
-                ChannelAssignment::LeftSide => {
-                    let (left, side) = self
-                        .buf
-                        .plane_pair_mut(0, 1)
-                        .ok_or(Error::DecodeError("flac: unexpected channel assignment"))?;
-
-                    read_subframe(&mut bs, bits_per_sample, left)?;
-                    read_subframe(&mut bs, bits_per_sample + 1, side)?;
-
-                    decorrelate_left_side(left, side);
-                }
-                ChannelAssignment::MidSide => {
-                    let (mid, side) = self
-                        .buf
-                        .plane_pair_mut(0, 1)
-                        .ok_or(Error::DecodeError("flac: unexpected channel assignment"))?;
-
-                    read_subframe(&mut bs, bits_per_sample, mid)?;
-                    read_subframe(&mut bs, bits_per_sample + 1, side)?;
-
-                    decorrelate_mid_side(mid, side);
-                }
-                ChannelAssignment::RightSide => {
-                    let (side, right) = self
-                        .buf
-                        .plane_pair_mut(0, 1)
-                        .ok_or(Error::DecodeError("flac: unexpected channel assignment"))?;
-
-                    read_subframe(&mut bs, bits_per_sample + 1, side)?;
-                    read_subframe(&mut bs, bits_per_sample, right)?;
-
-                    decorrelate_right_side(right, side);
+        match assignment {
+            ChannelAssignment::LeftSide => {
+                read_subframe(bs, bps, first)?;
+                read_side(bs, bps, second, |i, side| first[i].wrapping_sub(side as i32))?;
+            }
+            ChannelAssignment::MidSide => {
+                read_subframe(bs, bps, first)?;
+                read_side(bs, bps, second, |i, side| {
+                    // The low bit of side recovers the rounding lost in the encoded mean.
+                    let mid = (i64::from(first[i]) << 1) | (side & 1);
+                    first[i] = ((mid + side) >> 1) as i32;
+                    ((mid - side) >> 1) as i32
+                })?;
+            }
+            ChannelAssignment::RightSide => {
+                // R + (L - R) fits in the original signed sample width. Taking both terms
+                // modulo 2^32 gives the exact left channel even when the side used 33 bits.
+                read_side(bs, bps, first, |_, side| side as i32)?;
+                read_subframe(bs, bps, second)?;
+                for (side, right) in first.iter_mut().zip(&**second) {
+                    *side = side.wrapping_add(*right);
                 }
             }
+            ChannelAssignment::Independent(_) => unreachable!(),
         }
-
-        // Feed the validator if validation is enabled.
-        if self.is_validating {
-            self.validator.update(&self.buf, bits_per_sample);
-        }
-
-        // The decoder uses a 32bit sample format as a common denominator, but that doesn't mean
-        // the encoded audio samples are actually 32bit. Shift all samples in the output buffer
-        // so that regardless the encoded bits/sample, the output is always 32bits/sample.
-        if bits_per_sample < 32 {
-            let shift = 32 - bits_per_sample;
-            self.buf.apply(|sample| sample << shift);
-        }
-
         Ok(())
     }
 }
 
-impl AudioDecoder for FlacDecoder {
-    fn codec_info(&self) -> &CodecInfo {
-        // Only one codec is supported.
-        &Self::supported_codecs().first().expect("at least one codec registered").info
+impl AudioFrameDecoder for FlacFrameDecoder {
+    type Sample = i32;
+
+    fn spec(&self) -> Option<&AudioSpec> {
+        Some(self.spec())
     }
 
     fn reset(&mut self) {
-        // No state is stored between packets, therefore do nothing.
+        self.reset();
     }
 
-    fn codec_params(&self) -> &AudioCodecParameters {
-        &self.params
-    }
-
-    fn decode_ref(&mut self, packet: &PacketRef<'_>) -> Result<GenericAudioBufferRef<'_>> {
-        if let Err(e) = self.decode_inner(packet) {
-            self.buf.clear();
-            Err(e)
-        }
-        else {
-            Ok(self.buf.as_generic_audio_buffer_ref())
-        }
-    }
-
-    fn finalize(&mut self) -> FinalizeResult {
-        let mut result: FinalizeResult = Default::default();
-
-        // If verifying...
-        if self.is_validating {
-            // Try to get the expected MD5 checksum and compare it against the decoded checksum.
-            if let Some(VerificationCheck::Md5(expected)) = self.params.verification_check {
-                let decoded = self.validator.md5();
-
-                // Only generate the expected and decoded MD5 checksum strings if logging is
-                // enabled at the debug level.
-                if log_enabled!(log::Level::Debug) {
-                    use alloc::fmt::Write;
-
-                    let mut expected_s = String::with_capacity(32);
-                    let mut decoded_s = String::with_capacity(32);
-
-                    expected.iter().for_each(|b| {
-                        write!(expected_s, "{b:02x}").expect("write to String never fails")
-                    });
-                    decoded.iter().for_each(|b| {
-                        write!(decoded_s, "{b:02x}").expect("write to String never fails")
-                    });
-
-                    debug!("verification: expected md5 = {expected_s}");
-                    debug!("verification: decoded md5  = {decoded_s}");
-                }
-
-                result.verify_ok = Some(decoded == expected)
-            }
-            else {
-                warn!("verification requested but the expected md5 checksum was not provided");
-            }
-        }
-
-        result
-    }
-
-    fn last_decoded(&self) -> GenericAudioBufferRef<'_> {
-        self.buf.as_generic_audio_buffer_ref()
+    fn decode_into<O: PlanarAudioOutput<i32> + ?Sized>(
+        &mut self,
+        packet: &PacketRef<'_>,
+        output: &mut O,
+    ) -> Result<Range<usize>> {
+        self.decode_into(packet, output)
     }
 }
 
-impl RegisterableAudioDecoder for FlacDecoder {
-    fn try_registry_new(
-        params: &AudioCodecParameters,
-        opts: &AudioDecoderOptions,
-    ) -> Result<Box<dyn AudioDecoder>>
-    where
-        Self: Sized,
-    {
-        Ok(Box::new(FlacDecoder::try_new(params, opts)?))
-    }
-
-    fn supported_codecs() -> &'static [SupportedAudioCodec] {
-        &[support_audio_codec!(CODEC_ID_FLAC, "flac", "Free Lossless Audio Codec")]
-    }
-}
+#[cfg(feature = "alloc")]
+mod owned;
+#[cfg(feature = "alloc")]
+pub use owned::FlacDecoder;
 
 // Subframe business
 
@@ -339,7 +215,7 @@ enum SubFrameType {
     Linear(u32),
 }
 
-fn read_subframe<B: ReadBitsLtr>(bs: &mut B, frame_bps: u32, buf: &mut [i32]) -> Result<()> {
+fn subframe_header<B: ReadBitsLtr>(bs: &mut B, frame_bps: u32) -> Result<(SubFrameType, u32)> {
     // First sub-frame bit must always 0.
     if bs.read_bool()? {
         return decode_error("flac: subframe padding is not 0");
@@ -368,36 +244,33 @@ fn read_subframe<B: ReadBitsLtr>(bs: &mut B, frame_bps: u32, buf: &mut [i32]) ->
     // Bit 7 of the sub-frame header designates if there are any dropped (wasted in FLAC terms)
     // bits per sample in the audio sub-block. If the bit is set, unary decode the number of
     // dropped bits per sample.
-    let dropped_bps = if bs.read_bool()? { bs.read_unary_zeros()? + 1 } else { 0 };
-    if dropped_bps > frame_bps {
-        return decode_error(
-            "flac: dropped bits per sample is greater than the frame bits per sample",
-        );
+    let dropped_bps = if bs.read_bool()? { bs.read_unary_zeros_capped(frame_bps)? + 1 } else { 0 };
+    if dropped_bps >= frame_bps {
+        return decode_error("flac: too many wasted bits in subframe");
     }
 
-    // The bits per sample stated in the frame header is for the decoded audio sub-block samples.
-    // However, it is likely that the lower order bits of all the samples are simply 0. Therefore,
-    // the encoder will truncate `dropped_bps` of lower order bits for every sample in a sub-block.
-    // The decoder simply needs to shift left all samples by `dropped_bps` after decoding the
-    // sub-frame and obtaining the truncated audio sub-block samples.
-    let bps = frame_bps - dropped_bps;
+    Ok((subframe_type, dropped_bps))
+}
 
-    // trace!("\tsubframe: type={:?}, bps={}, dropped_bps={}",
-    //     &subframe_type,
-    //     bps,
-    //     dropped_bps);
-
-    match subframe_type {
-        SubFrameType::Constant => decode_constant(bs, bps, buf)?,
-        SubFrameType::Verbatim => decode_verbatim(bs, bps, buf)?,
-        SubFrameType::FixedLinear(order) => decode_fixed_linear(bs, bps, order, buf)?,
-        SubFrameType::Linear(order) => decode_linear(bs, bps, order, buf)?,
-    };
-
-    // Shift the samples to account for the dropped bits.
-    samples_shl(dropped_bps, buf);
-
+fn read_subframe<B: ReadBitsLtr>(bs: &mut B, frame_bps: u32, buf: &mut [i32]) -> Result<()> {
+    let (kind, dropped) = subframe_header(bs, frame_bps)?;
+    decode_subframe(bs, kind, frame_bps - dropped, buf)?;
+    samples_shl(dropped, buf);
     Ok(())
+}
+
+fn decode_subframe<B: ReadBitsLtr>(
+    bs: &mut B,
+    subframe_type: SubFrameType,
+    bps: u32,
+    buf: &mut [i32],
+) -> Result<()> {
+    match subframe_type {
+        SubFrameType::Constant => decode_constant(bs, bps, buf),
+        SubFrameType::Verbatim => decode_verbatim(bs, bps, buf),
+        SubFrameType::FixedLinear(order) => decode_fixed_linear(bs, bps, order, buf),
+        SubFrameType::Linear(order) => decode_linear(bs, bps, order, buf),
+    }
 }
 
 #[inline(always)]
@@ -464,58 +337,198 @@ fn decode_linear<B: ReadBitsLtr>(bs: &mut B, bps: u32, order: u32, buf: &mut [i3
     // The first `order` samples are encoded verbatim to warm-up the LPC decoder.
     decode_verbatim(bs, bps, &mut buf[0..order as usize])?;
 
-    // Quantized linear predictor (QLP) coefficients precision in bits (1-16).
-    let qlp_precision = bs.read_bits_leq32(4)? + 1;
+    let mut qlp_coeffs = [0; 32];
+    let qlp_coeff_shift = read_coefficients(bs, &mut qlp_coeffs[32 - order as usize..])?;
+    decode_residual(bs, order, buf)?;
 
-    if qlp_precision > 15 {
-        return decode_error("flac: qlp precision set to reserved value");
+    // Helper function to dispatch to a predictor with a maximum order of N.
+    #[inline(always)]
+    fn lpc<const N: usize>(order: u32, coeffs: &[i32; 32], coeff_shift: u32, buf: &mut [i32]) {
+        let coeffs_n = (&coeffs[32 - N..32]).try_into().expect("slice has exactly N elements");
+        lpc_predict::<N>(order as usize, coeffs_n, coeff_shift, buf);
     }
 
-    // QLP coefficients bit shift [-16, 15].
-    let qlp_coeff_shift = sign_extend_leq32_to_i32(bs.read_bits_leq32(5)?, 5);
-
-    if qlp_coeff_shift >= 0 {
-        let mut qlp_coeffs = [0i32; 32];
-
-        for c in qlp_coeffs.iter_mut().rev().take(order as usize) {
-            *c = sign_extend_leq32_to_i32(bs.read_bits_leq32(qlp_precision)?, qlp_precision);
-        }
-
-        decode_residual(bs, order, buf)?;
-
-        // Helper function to dispatch to a predictor with a maximum order of N.
-        #[inline(always)]
-        fn lpc<const N: usize>(order: u32, coeffs: &[i32; 32], coeff_shift: i32, buf: &mut [i32]) {
-            let coeffs_n = (&coeffs[32 - N..32]).try_into().expect("slice has exactly N elements");
-            lpc_predict::<N>(order as usize, coeffs_n, coeff_shift as u32, buf);
-        }
-
-        // Pick the best length linear predictor to use based on the order. Most FLAC streams use
-        // the subset format and have an order <= 12. Therefore, for orders <= 12, dispatch to
-        // predictors that roughly match the order. If a predictor is too long for a given order,
-        // then there will be wasted computations. On the other hand, it is not worth the code bloat
-        // to specialize for every order <= 12.
-        match order {
-            0..=4 => lpc::<4>(order, &qlp_coeffs, qlp_coeff_shift, buf),
-            5..=6 => lpc::<6>(order, &qlp_coeffs, qlp_coeff_shift, buf),
-            7..=8 => lpc::<8>(order, &qlp_coeffs, qlp_coeff_shift, buf),
-            9..=10 => lpc::<10>(order, &qlp_coeffs, qlp_coeff_shift, buf),
-            11..=12 => lpc::<12>(order, &qlp_coeffs, qlp_coeff_shift, buf),
-            _ => lpc::<32>(order, &qlp_coeffs, qlp_coeff_shift, buf),
-        };
-    }
-    else {
-        return unsupported_error("flac: lpc shifts less than 0 are not supported");
-    }
-
+    // Pick the best length linear predictor to use based on the order. Most FLAC streams use
+    // the subset format and have an order <= 12. Therefore, for orders <= 12, dispatch to
+    // predictors that roughly match the order. If a predictor is too long for a given order,
+    // then there will be wasted computations. On the other hand, it is not worth the code bloat
+    // to specialize for every order <= 12.
+    match order {
+        0..=4 => lpc::<4>(order, &qlp_coeffs, qlp_coeff_shift, buf),
+        5..=6 => lpc::<6>(order, &qlp_coeffs, qlp_coeff_shift, buf),
+        7..=8 => lpc::<8>(order, &qlp_coeffs, qlp_coeff_shift, buf),
+        9..=10 => lpc::<10>(order, &qlp_coeffs, qlp_coeff_shift, buf),
+        11..=12 => lpc::<12>(order, &qlp_coeffs, qlp_coeff_shift, buf),
+        _ => lpc::<32>(order, &qlp_coeffs, qlp_coeff_shift, buf),
+    };
     Ok(())
 }
 
-fn decode_residual<B: ReadBitsLtr>(
+/// Coefficients are returned in chronological order, oldest history sample first.
+fn read_coefficients<B: ReadBitsLtr>(bs: &mut B, coeffs: &mut [i32]) -> Result<u32> {
+    let precision = bs.read_bits_leq32(4)? + 1;
+    if precision > 15 {
+        return decode_error("flac: qlp precision set to reserved value");
+    }
+    let shift = bs.read_bits_leq32_signed(5)?;
+    if shift < 0 {
+        return unsupported_error("flac: lpc shifts less than 0 are not supported");
+    }
+    for c in coeffs.iter_mut().rev() {
+        *c = bs.read_bits_leq32_signed(precision)?;
+    }
+    Ok(shift as u32)
+}
+
+// Restore each side sample directly into the destination plane. A 32-bit source has a
+// 33-bit side channel. Only the LPC history needs wide storage, independent of block size.
+fn read_side<B: ReadBitsLtr>(
+    bs: &mut B,
+    bps: u32,
+    buf: &mut [i32],
+    mut restore: impl FnMut(usize, i64) -> i32,
+) -> Result<()> {
+    let (kind, wasted) = subframe_header(bs, bps + 1)?;
+    let width = bps + 1 - wasted;
+    if width <= 32 {
+        decode_subframe(bs, kind, width, buf)?;
+        for (i, sample) in buf.iter_mut().enumerate() {
+            *sample = restore(i, i64::from(*sample) << wasted);
+        }
+        return Ok(());
+    }
+
+    match kind {
+        SubFrameType::Constant => {
+            let side = bs.read_bits_leq64_signed(33)?;
+            for (i, sample) in buf.iter_mut().enumerate() {
+                *sample = restore(i, side);
+            }
+        }
+        SubFrameType::Verbatim => {
+            for (i, sample) in buf.iter_mut().enumerate() {
+                *sample = restore(i, bs.read_bits_leq64_signed(33)?);
+            }
+        }
+        SubFrameType::FixedLinear(order) | SubFrameType::Linear(order) => {
+            let order = order as usize;
+            if order > buf.len() {
+                return decode_error("flac: predictor order is greater than the block size");
+            }
+            let mut history = [0i64; 32];
+            for value in &mut history[..order] {
+                *value = bs.read_bits_leq64_signed(33)?;
+            }
+            let mut coeffs = [0i32; 32];
+            let coeffs = &mut coeffs[..order];
+            let shift = match kind {
+                SubFrameType::FixedLinear(_) => {
+                    // Fixed predictors, oldest sample first. The final value extrapolates
+                    // the polynomial at the next sample.
+                    let fixed: &[i32] = match order {
+                        0 => &[],
+                        1 => &[1],
+                        2 => &[-1, 2],
+                        3 => &[1, -3, 3],
+                        4 => &[-1, 4, -6, 4],
+                        _ => unreachable!(),
+                    };
+                    coeffs.copy_from_slice(fixed);
+                    0
+                }
+                _ => read_coefficients(bs, coeffs)?,
+            };
+            // RFC 9639 limits residuals to signed 32-bit values, including for side channels.
+            decode_residual(bs, order as u32, buf)?;
+            for (i, sample) in buf.iter_mut().enumerate() {
+                let value = if i < order {
+                    history[i]
+                }
+                else {
+                    let mut sum = 0i64;
+                    for (j, coeff) in coeffs.iter().enumerate() {
+                        sum += i64::from(*coeff) * history[(i - order + j) % 32];
+                    }
+                    let value = (sum >> shift) + i64::from(*sample);
+                    if !(-(1i64 << 32)..(1i64 << 32)).contains(&value) {
+                        return decode_error("flac: invalid 33-bit side sample");
+                    }
+                    history[i % 32] = value;
+                    value
+                };
+                *sample = restore(i, value);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Consume the subframe syntax to locate a native FLAC frame's footer. Encoded PCM samples
+/// may themselves contain a valid frame header and a matching CRC, so byte scanning alone
+/// cannot identify a boundary. Prediction and sample reconstruction are unnecessary here.
+pub(super) fn measure_subframes(data: &[u8], header: &FrameHeader, bps: u32) -> Result<usize> {
+    let mut bs = BitReaderLtr::new(data);
+    let count = match header.channel_assignment {
+        ChannelAssignment::Independent(n) => n,
+        _ => 2,
+    };
+    let frames = u32::from(header.block_num_samples);
+    for ch in 0..count {
+        let is_side = matches!(
+            (&header.channel_assignment, ch),
+            (ChannelAssignment::RightSide, 0)
+                | (ChannelAssignment::LeftSide | ChannelAssignment::MidSide, 1)
+        );
+        let frame_bps = bps + u32::from(is_side);
+        let (kind, wasted) = subframe_header(&mut bs, frame_bps)?;
+        let width = frame_bps - wasted;
+        match kind {
+            SubFrameType::Constant => bs.ignore_bits(width)?,
+            SubFrameType::Verbatim => bs.ignore_bits(frames * width)?,
+            SubFrameType::FixedLinear(order) | SubFrameType::Linear(order) => {
+                if order > frames {
+                    return decode_error("flac: predictor order is greater than the block size");
+                }
+                bs.ignore_bits(order * width)?;
+                if matches!(kind, SubFrameType::Linear(_)) {
+                    read_coefficients(&mut bs, &mut [0; 32][..order as usize])?;
+                }
+                let (partition_width, rice_width) =
+                    residual_layout(&mut bs, order, frames as usize)?;
+                for offset in (0..frames as usize).step_by(partition_width) {
+                    let n = if offset == 0 {
+                        partition_width - order as usize
+                    }
+                    else {
+                        partition_width
+                    };
+                    let parameter = bs.read_bits_leq32(rice_width)?;
+                    if parameter == (1 << rice_width) - 1 {
+                        let residual_bits = bs.read_bits_leq32(5)?;
+                        bs.ignore_bits(n as u32 * residual_bits)?;
+                    }
+                    else {
+                        for _ in 0..n {
+                            bs.read_unary_zeros()?;
+                            bs.ignore_bits(parameter)?;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let padding = (bs.bits_left() % 8) as u32;
+    if padding > 0 && bs.read_bits_leq32(padding)? != 0 {
+        return decode_error("flac: invalid frame padding");
+    }
+    Ok(data.len() - (bs.bits_left() / 8) as usize)
+}
+
+fn residual_layout<B: ReadBitsLtr>(
     bs: &mut B,
     n_prelude_samples: u32,
-    buf: &mut [i32],
-) -> Result<()> {
+    frames: usize,
+) -> Result<(usize, u32)> {
     let method_enc = bs.read_bits_leq32(2)?;
 
     // The FLAC specification defines two residual coding methods: Rice and Rice2. The
@@ -541,7 +554,7 @@ fn decode_residual<B: ReadBitsLtr>(
     // calculated with block_size / 2^order *in general*. However, since there are warm-up samples
     // stored verbatim, the first partition has n_prelude_samples less samples. Likewise, if there
     // is only one partition, then it too has n_prelude_samples less samples.
-    let n_partition_samples = buf.len() >> order;
+    let n_partition_samples = frames >> order;
 
     // The size of the first (and/or only) partition as per the specification is n_partition_samples
     // minus the number of warm-up samples (which is the predictor order). Ensure the number of
@@ -551,7 +564,7 @@ fn decode_residual<B: ReadBitsLtr>(
     }
 
     // Ensure that the sum of all partition lengths equal the block size.
-    if n_partitions * n_partition_samples != buf.len() {
+    if n_partitions * n_partition_samples != frames {
         return decode_error("flac: block size is not same as encoded residual");
     }
 
@@ -559,6 +572,16 @@ fn decode_residual<B: ReadBitsLtr>(
     //     n_partitions,
     //     n_partition_samples,
     //     n_prelude_samples);
+
+    Ok((n_partition_samples, param_bit_width))
+}
+
+fn decode_residual<B: ReadBitsLtr>(
+    bs: &mut B,
+    n_prelude_samples: u32,
+    buf: &mut [i32],
+) -> Result<()> {
+    let (n_partition_samples, param_bit_width) = residual_layout(bs, n_prelude_samples, buf.len())?;
 
     // Decode the first partition as it may have less than n_partition_samples samples.
     decode_rice_partition(
@@ -605,6 +628,11 @@ fn decode_rice_partition<B: ReadBitsLtr>(
         //     buf.len(),
         //     residual_bits
         // );
+
+        if residual_bits == 0 {
+            buf.fill(0);
+            return Ok(());
+        }
 
         // Read each binary encoded residual and store in buffer.
         for sample in buf.iter_mut() {
@@ -732,7 +760,7 @@ fn lpc_predict<const N: usize>(order: usize, coeffs: &[i32; N], coeff_shift: u32
             .map(|(&c, &sample)| c as i64 * sample as i64)
             .sum::<i64>();
 
-        buf[i] += (predicted >> coeff_shift) as i32;
+        buf[i] = buf[i].wrapping_add((predicted >> coeff_shift) as i32);
     }
 
     // If the pre-fill operation filled the entire sample buffer, return immediately.
@@ -748,6 +776,6 @@ fn lpc_predict<const N: usize>(order: usize, coeffs: &[i32; N], coeff_shift: u32
             .map(|(&c, &s)| i64::from(c) * i64::from(s))
             .sum::<i64>();
 
-        buf[i] += (predicted >> coeff_shift) as i32;
+        buf[i] = buf[i].wrapping_add((predicted >> coeff_shift) as i32);
     }
 }

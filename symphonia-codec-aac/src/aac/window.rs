@@ -11,11 +11,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-use alloc::vec::Vec;
 use core::f32::consts;
-
-#[cfg(not(feature = "std"))]
-use num_traits::float::Float;
 
 /// Window types.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -34,8 +30,8 @@ pub fn generate_window(mode: WindowType, scale: f32, size: usize, half: bool, ds
         WindowType::Sine => {
             let param =
                 if half { consts::PI / ((2 * size) as f32) } else { consts::PI / (size as f32) };
-            for n in 0..size {
-                dst[n] = (((n as f32) + 0.5) * param).sin() * scale;
+            for (n, sample) in dst[..size].iter_mut().enumerate() {
+                *sample = libm::sinf(((n as f32) + 0.5) * param) * scale;
             }
         }
         WindowType::KaiserBessel(alpha) => {
@@ -51,7 +47,7 @@ pub fn generate_window(mode: WindowType, scale: f32, size: usize, half: bool, ds
             }
             sum += 1.0;
             for n in 0..size {
-                dst[n] = (kb[n] / sum).sqrt() as f32;
+                dst[n] = libm::sqrt(kb[n] / sum) as f32;
             }
         }
     };

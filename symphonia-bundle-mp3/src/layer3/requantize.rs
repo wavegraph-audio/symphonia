@@ -15,27 +15,11 @@ use super::{GranuleChannel, codebooks, common::*};
 use core::cmp::min;
 use core::{f32, f64};
 
-use alloc::{boxed::Box, vec::Vec};
-
-#[cfg(not(feature = "std"))]
 use num_traits::float::Float;
 
-use once_cell::race::OnceBox;
+use symphonia_common::mpeg::audio::POW43;
 
 use log::info;
-
-/// The length of the `POW43` table.
-const POW43_LEN: usize = 8207;
-
-/// Lookup table for computing x(i) = s(i)^(4/3) where s(i) is a decoded Huffman sample. The
-/// value of s(i) is bound between 0..8207.
-static POW43: OnceBox<[f32; POW43_LEN]> = OnceBox::new();
-
-/// Builds the `POW43` table on first use.
-fn init_pow43() -> Box<[f32; POW43_LEN]> {
-    let pow43: Vec<f32> = (0..POW43_LEN).map(|i| (i as f32).powf(4.0 / 3.0)).collect();
-    pow43.into_boxed_slice().try_into().expect("vec initialized to POW43_LEN")
-}
 
 /// Zero a sample buffer.
 #[inline(always)]
@@ -62,10 +46,6 @@ pub(super) fn read_huffman_samples<B: ReadBitsLtr>(
         return Ok(0);
     }
 
-    // Dereference the POW43 table once per granule since there is a tiny overhead each time a
-    // lazy initializer is dereferenced that should be amortized over as many samples as possible.
-    let pow43: &[f32; POW43_LEN] = POW43.get_or_init(init_pow43);
-
     let mut bits_read = 0;
     let mut i = 0;
 
@@ -89,9 +69,9 @@ pub(super) fn read_huffman_samples<B: ReadBitsLtr>(
         // Tables 0..16 are all unique, while tables 16..24 and 24..32 each use one table but
         // differ in the number of linbits to use.
         let codebook = match table_select {
-            0..=15 => &codebooks::codebook_tables()[table_select],
-            16..=23 => &codebooks::codebook_tables()[16],
-            24..=31 => &codebooks::codebook_tables()[17],
+            0..=15 => codebooks::PAIRS[table_select],
+            16..=23 => codebooks::PAIRS[16],
+            24..=31 => codebooks::PAIRS[17],
             _ => unreachable!(),
         };
 
@@ -112,7 +92,7 @@ pub(super) fn read_huffman_samples<B: ReadBitsLtr>(
         // Otherwise, read the big_values.
         while i < *region_end && bits_read < part3_bits {
             // Decode the next Huffman code.
-            let (value, code_len) = bs.read_codebook(codebook)?;
+            let (value, code_len) = codebook.read(bs)?;
             bits_read += code_len;
 
             // In the big_values partition, each Huffman code decodes to two sample, x and y. Each
@@ -131,7 +111,7 @@ pub(super) fn read_huffman_samples<B: ReadBitsLtr>(
 
                 // The next bit is the sign bit. If the sign bit is 1, then the sample should be
                 // negative. The value of the sample is raised to the (4/3) power.
-                buf[i] = (1.0 - 2.0 * bs.read_bit()? as f32) * pow43[x];
+                buf[i] = (1.0 - 2.0 * bs.read_bit()? as f32) * POW43[x];
                 bits_read += 1;
             }
             else {
@@ -147,7 +127,7 @@ pub(super) fn read_huffman_samples<B: ReadBitsLtr>(
                     bits_read += linbits;
                 }
 
-                buf[i] = (1.0 - 2.0 * bs.read_bit()? as f32) * pow43[y];
+                buf[i] = (1.0 - 2.0 * bs.read_bit()? as f32) * POW43[y];
                 bits_read += 1;
             }
             else {
@@ -158,8 +138,7 @@ pub(super) fn read_huffman_samples<B: ReadBitsLtr>(
         }
     }
 
-    let count1_codebook =
-        &codebooks::quads_codebook_table()[usize::from(channel.count1table_select)];
+    let count1_codebook = codebooks::QUADS[usize::from(channel.count1table_select)];
 
     // Read the count1 partition.
     while i <= 572 && bits_read < part3_bits {
@@ -171,7 +150,7 @@ pub(super) fn read_huffman_samples<B: ReadBitsLtr>(
         // +/-1.0 depending on the sign bit.
 
         // Decode the next Huffman code.
-        let (value, code_len) = bs.read_codebook(count1_codebook)?;
+        let (value, code_len) = count1_codebook.read(bs)?;
         bits_read += code_len;
 
         // The first 4 bits indicate if a sample if 0 or 1. Count the number of samples with a
@@ -284,7 +263,7 @@ fn requantize_long(channel: &GranuleChannel, bands: &[usize], buf: &mut [f32; 57
         // Calculate 2^(0.25*A) * 2^(-B). This can be rewritten as 2^{ 0.25 * (A - 4 * B) }.
         // Since scalefac_shift was multiplies by 4 above, the final equation becomes
         // 2^{ 0.25 * (A - B) }.
-        let pow2ab = f64::powf(2.0, 0.25 * f64::from(a - b)) as f32;
+        let pow2ab = Float::powf(2.0f64, 0.25 * f64::from(a - b)) as f32;
 
         // Calculate the ending sample index for the scale-factor band, clamping it to the length of
         // the sample buffer.
@@ -347,7 +326,7 @@ fn requantize_short(
         // Calculate 2^(0.25*A) * 2^(-B). This can be rewritten as 2^{ 0.25 * (A - 4 * B) }.
         // Since scalefac_shift multiplies by 4 above, the final equation becomes
         // 2^{ 0.25 * (A - B) }.
-        let pow2ab = f64::powf(2.0, 0.25 * f64::from(a[i % 3] - b)) as f32;
+        let pow2ab = Float::powf(2.0f64, 0.25 * f64::from(a[i % 3] - b)) as f32;
 
         // Clamp the ending sample index to the rzero sample index. Since samples starting from
         // rzero are 0, there is no point in requantizing them.

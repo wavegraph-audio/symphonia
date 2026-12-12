@@ -8,9 +8,6 @@
 use alloc::{boxed::Box, string::String, vec::Vec};
 
 use core::num::NonZeroU64;
-#[cfg(feature = "std")]
-use std::io::SeekFrom;
-#[cfg(not(feature = "std"))]
 use symphonia_core::io::SeekFrom;
 
 use symphonia_core::io::{MediaSource, ReadBytes, SeekBuffered};
@@ -810,7 +807,7 @@ impl<R: ReadAtom> AtomIterator<R> {
         if self.reader.seek_buffered(pos) != pos {
             if self.reader.is_seekable() {
                 // Fallback to a slow seek if the stream is seekable.
-                self.reader.seek(SeekFrom::Start(pos))?;
+                self.reader.seek_stream(SeekFrom::Start(pos))?;
             }
             else if pos > self.reader.pos() {
                 // The stream is not seekable but the desired seek position is ahead of the reader's

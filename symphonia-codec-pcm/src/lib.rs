@@ -15,19 +15,27 @@
 #![allow(clippy::manual_range_contains)]
 #![cfg_attr(not(feature = "std"), no_std)]
 
+#[cfg(feature = "alloc")]
 extern crate alloc;
 
+#[cfg(feature = "alloc")]
 use alloc::boxed::Box;
 
+#[cfg(feature = "alloc")]
 use symphonia_core::codecs::CodecInfo;
+#[cfg(feature = "alloc")]
 use symphonia_core::codecs::registry::{RegisterableAudioDecoder, SupportedAudioCodec};
+#[cfg(feature = "alloc")]
 use symphonia_core::support_audio_codec;
 
+#[cfg(feature = "alloc")]
 use symphonia_core::audio::{
     AsGenericAudioBufferRef, AudioSpec, GenericAudioBuffer, GenericAudioBufferRef,
 };
+use symphonia_core::codecs::audio::AudioCodecId;
+#[cfg(feature = "alloc")]
 use symphonia_core::codecs::audio::{
-    AudioCodecId, AudioCodecParameters, AudioDecoder, AudioDecoderOptions, FinalizeResult,
+    AudioCodecParameters, AudioDecoder, AudioDecoderOptions, FinalizeResult,
 };
 // Signed Int PCM codecs
 use symphonia_core::codecs::audio::well_known::{CODEC_ID_PCM_S8, CODEC_ID_PCM_S16LE};
@@ -45,13 +53,18 @@ use symphonia_core::codecs::audio::well_known::{CODEC_ID_PCM_U24LE, CODEC_ID_PCM
 use symphonia_core::codecs::audio::well_known::{CODEC_ID_PCM_F32BE, CODEC_ID_PCM_F32LE};
 use symphonia_core::codecs::audio::well_known::{CODEC_ID_PCM_F64BE, CODEC_ID_PCM_F64LE};
 // G711 ALaw and MuLaw PCM codecs
+#[cfg(feature = "alloc")]
 use symphonia_core::audio::conv::IntoSample;
 use symphonia_core::audio::sample::SampleFormat;
 use symphonia_core::codecs::audio::well_known::{CODEC_ID_PCM_ALAW, CODEC_ID_PCM_MULAW};
+#[cfg(feature = "alloc")]
 use symphonia_core::errors::{Result, decode_error, unsupported_error};
+#[cfg(feature = "alloc")]
 use symphonia_core::io::ReadBytes;
+#[cfg(feature = "alloc")]
 use symphonia_core::packet::PacketRef;
 
+#[cfg(feature = "alloc")]
 macro_rules! read_pcm_signed {
     ($buf:expr, $fmt:tt, $read:expr, $width:expr, $shift:expr) => {
         // Get buffer of the correct sample format.
@@ -70,6 +83,7 @@ macro_rules! read_pcm_signed {
     };
 }
 
+#[cfg(feature = "alloc")]
 macro_rules! read_pcm_unsigned {
     ($buf:expr, $fmt:tt, $read:expr, $width:expr, $shift:expr) => {
         // Get buffer of the correct sample format.
@@ -88,6 +102,7 @@ macro_rules! read_pcm_unsigned {
     };
 }
 
+#[cfg(feature = "alloc")]
 macro_rules! read_pcm_floating {
     ($buf:expr, $fmt:tt, $read:expr) => {
         // Get buffer of the correct sample format.
@@ -106,6 +121,7 @@ macro_rules! read_pcm_floating {
     };
 }
 
+#[cfg(feature = "alloc")]
 macro_rules! read_pcm_transfer_func {
     ($buf:expr, $fmt:tt, $func:expr) => {
         // Get buffer of the correct sample format.
@@ -185,33 +201,26 @@ fn mulaw_to_linear(mut mu_val: u8) -> i16 {
     if mu_val & 0x80 == 0x80 { BIAS - t } else { t - BIAS }
 }
 
-fn is_supported_pcm_codec(codec_id: AudioCodecId) -> bool {
-    matches!(
-        codec_id,
-        CODEC_ID_PCM_S32LE
-            | CODEC_ID_PCM_S32BE
-            | CODEC_ID_PCM_S24LE
-            | CODEC_ID_PCM_S24BE
-            | CODEC_ID_PCM_S16LE
-            | CODEC_ID_PCM_S16BE
-            | CODEC_ID_PCM_S8
-            | CODEC_ID_PCM_U32LE
-            | CODEC_ID_PCM_U32BE
-            | CODEC_ID_PCM_U24LE
-            | CODEC_ID_PCM_U24BE
-            | CODEC_ID_PCM_U16LE
-            | CODEC_ID_PCM_U16BE
-            | CODEC_ID_PCM_U8
-            | CODEC_ID_PCM_F32LE
-            | CODEC_ID_PCM_F32BE
-            | CODEC_ID_PCM_F64LE
-            | CODEC_ID_PCM_F64BE
-            | CODEC_ID_PCM_ALAW
-            | CODEC_ID_PCM_MULAW
-    )
+fn pcm_format(codec: AudioCodecId) -> Option<(SampleFormat, u32, usize)> {
+    Some(match codec {
+        CODEC_ID_PCM_S32LE | CODEC_ID_PCM_S32BE => (SampleFormat::S32, 32, 4),
+        CODEC_ID_PCM_S24LE | CODEC_ID_PCM_S24BE => (SampleFormat::S24, 24, 3),
+        CODEC_ID_PCM_S16LE | CODEC_ID_PCM_S16BE => (SampleFormat::S16, 16, 2),
+        CODEC_ID_PCM_S8 => (SampleFormat::S8, 8, 1),
+        CODEC_ID_PCM_U32LE | CODEC_ID_PCM_U32BE => (SampleFormat::U32, 32, 4),
+        CODEC_ID_PCM_U24LE | CODEC_ID_PCM_U24BE => (SampleFormat::U24, 24, 3),
+        CODEC_ID_PCM_U16LE | CODEC_ID_PCM_U16BE => (SampleFormat::U16, 16, 2),
+        CODEC_ID_PCM_U8 => (SampleFormat::U8, 8, 1),
+        CODEC_ID_PCM_F32LE | CODEC_ID_PCM_F32BE => (SampleFormat::F32, 32, 4),
+        CODEC_ID_PCM_F64LE | CODEC_ID_PCM_F64BE => (SampleFormat::F64, 64, 8),
+        CODEC_ID_PCM_ALAW => (SampleFormat::S16, 16, 1),
+        CODEC_ID_PCM_MULAW => (SampleFormat::S16, 16, 1),
+        _ => return None,
+    })
 }
 
 /// Pulse Code Modulation (PCM) decoder for all raw PCM, and log-PCM codecs.
+#[cfg(feature = "alloc")]
 pub struct PcmDecoder {
     params: AudioCodecParameters,
     /// The number of bits a coded sample should be shifted up to reach the decoded sample width.
@@ -221,12 +230,12 @@ pub struct PcmDecoder {
     buf: GenericAudioBuffer,
 }
 
+#[cfg(feature = "alloc")]
 impl PcmDecoder {
     pub fn try_new(params: &AudioCodecParameters, _opts: &AudioDecoderOptions) -> Result<Self> {
         // This decoder only supports certain PCM codecs.
-        if !is_supported_pcm_codec(params.codec) {
-            return unsupported_error("pcm: invalid codec");
-        }
+        let (sample_format, sample_format_width, bytes_per_coded_sample) = pcm_format(params.codec)
+            .ok_or(symphonia_core::errors::Error::Unsupported("pcm: invalid codec"))?;
 
         let rate = match params.sample_rate {
             Some(rate) => rate,
@@ -248,23 +257,6 @@ impl PcmDecoder {
         // If the maximum number of frames is known, use it to pre-allocate the audio buffer.
         // Otherwise, start with a 0 capacity and let the buffer grow dynamically while decoding.
         let capacity = params.max_frames_per_packet.unwrap_or(0) as usize;
-
-        // Determine the sample format for the audio buffer based on the codec ID.
-        let (sample_format, sample_format_width, bytes_per_coded_sample) = match params.codec {
-            CODEC_ID_PCM_S32LE | CODEC_ID_PCM_S32BE => (SampleFormat::S32, 32, 4),
-            CODEC_ID_PCM_S24LE | CODEC_ID_PCM_S24BE => (SampleFormat::S24, 24, 3),
-            CODEC_ID_PCM_S16LE | CODEC_ID_PCM_S16BE => (SampleFormat::S16, 16, 2),
-            CODEC_ID_PCM_S8 => (SampleFormat::S8, 8, 1),
-            CODEC_ID_PCM_U32LE | CODEC_ID_PCM_U32BE => (SampleFormat::U32, 32, 4),
-            CODEC_ID_PCM_U24LE | CODEC_ID_PCM_U24BE => (SampleFormat::U24, 24, 3),
-            CODEC_ID_PCM_U16LE | CODEC_ID_PCM_U16BE => (SampleFormat::U16, 16, 2),
-            CODEC_ID_PCM_U8 => (SampleFormat::U8, 8, 1),
-            CODEC_ID_PCM_F32LE | CODEC_ID_PCM_F32BE => (SampleFormat::F32, 32, 4),
-            CODEC_ID_PCM_F64LE | CODEC_ID_PCM_F64BE => (SampleFormat::F64, 64, 8),
-            CODEC_ID_PCM_ALAW => (SampleFormat::S16, 16, 1),
-            CODEC_ID_PCM_MULAW => (SampleFormat::S16, 16, 1),
-            _ => unreachable!(),
-        };
 
         // Do not allow the stated bits per coded sample to exceed the intrinsic width of the sample
         // format.
@@ -416,6 +408,7 @@ impl PcmDecoder {
     }
 }
 
+#[cfg(feature = "alloc")]
 impl AudioDecoder for PcmDecoder {
     fn reset(&mut self) {
         // No state is stored between packets, therefore do nothing.
@@ -453,6 +446,7 @@ impl AudioDecoder for PcmDecoder {
     }
 }
 
+#[cfg(feature = "alloc")]
 impl RegisterableAudioDecoder for PcmDecoder {
     fn try_registry_new(
         params: &AudioCodecParameters,
@@ -643,3 +637,6 @@ impl RegisterableAudioDecoder for PcmDecoder {
         ]
     }
 }
+
+mod frame;
+pub use frame::PcmFrameDecoder;

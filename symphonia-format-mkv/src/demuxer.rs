@@ -15,7 +15,6 @@ use core::num::NonZero;
 #[cfg(not(feature = "std"))]
 use symphonia_core::collections::HashMap;
 
-#[cfg(not(feature = "std"))]
 use num_traits::float::Float;
 
 use symphonia_core::errors::{Error, Result, SeekErrorKind, seek_error, unsupported_error};
@@ -334,7 +333,7 @@ impl<'s> MkvReader<'s> {
         media_info.with_time_base(time_base);
 
         if let Some(duration) = info.duration {
-            media_info.with_duration(Duration::new(duration.get().round() as u64));
+            media_info.with_duration(Duration::new(Float::round(duration.get()) as u64));
         }
 
         Ok(Self {

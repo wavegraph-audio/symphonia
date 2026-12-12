@@ -24,11 +24,13 @@ log = { workspace = true }
 [dependencies.symphonia-common]
 version = "0.6.1"
 path = "../symphonia-common"
+features = ["alloc"]
 default-features = false
 
 [dependencies.symphonia-core]
 version = "0.6.1"
 path = "../symphonia-core"
+features = ["alloc"]
 default-features = false
 
 [lints]
