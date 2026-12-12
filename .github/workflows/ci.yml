@@ -46,7 +46,7 @@ jobs:
         run: rustup install stable --profile minimal && rustup target add thumbv7m-none-eabi
 
       - name: Check no_std for symphonia
-        run: cargo check -p symphonia --target thumbv7m-none-eabi --no-default-features --features all
+        run: cargo check -p wavegraph-symphonia --target thumbv7m-none-eabi --no-default-features --features all
 
       - name: Check no_std for individual crates
         run: |

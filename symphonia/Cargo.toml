@@ -1,6 +1,6 @@
 [package]
-name = "symphonia"
-description = "Pure Rust media container and audio decoding library."
+name = "wavegraph-symphonia"
+description = "WaveGraph fork of the Symphonia media demuxing and audio decoding library."
 authors = ["Philip Deljanov <philip.deljanov@gmail.com>"]
 readme = "README.md"
 categories = ["multimedia", "multimedia::audio", "multimedia::encoding", "multimedia::video"]
@@ -8,9 +8,12 @@ keywords = ["audio", "codec", "decoder", "multimedia", "media"]
 # Common package metadata located in workspace Cargo.toml.
 edition.workspace = true
 license.workspace = true
-repository.workspace = true
+repository = "https://github.com/wavegraph-audio/symphonia"
 rust-version.workspace = true
 version.workspace = true
+
+[lib]
+name = "symphonia"
 
 # Show documentation with all features enabled on docs.rs
 [package.metadata.docs.rs]

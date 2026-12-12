@@ -198,11 +198,16 @@ For a more complete application, see [`symphonia-play`](https://github.com/pdelj
 ## Embedding without the Standard Library
 
 The WaveGraph fork includes the [`no_std` port by NellowTCS](https://github.com/pdeljanov/Symphonia/pull/553).
-It requires an allocator. Select the codecs and container formats your application needs.
+We use this fork to run Symphonia on embedded targets. We plan to merge
+upstream's `main` regularly and work toward embedded support upstream.
+Once an upstream release supports our targets, WaveGraph can depend on it
+directly. The package rename is local to the fork.
+
+The `no_std` build requires an allocator. Select the codecs and container formats your application needs.
 For example, this configuration reads MP3, FLAC, PCM WAV and AIFF, and AAC-LC or ALAC in M4A.
 
 ```toml
-[dependencies.symphonia]
+[dependencies.wavegraph-symphonia]
 git = "https://github.com/wavegraph-audio/symphonia"
 default-features = false
 features = ["mp3", "flac", "pcm", "wav", "aiff", "isomp4", "aac", "alac"]
