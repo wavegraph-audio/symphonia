@@ -1,5 +1,5 @@
 [package]
-name = "symphonia-codec-adpcm"
+name = "wavegraph-symphonia-codec-adpcm"
 description = "Pure Rust ADPCM audio decoder (a part of project Symphonia)."
 authors = ["Philip Deljanov <philip.deljanov@gmail.com>", "Johannes Hackel <geckoxx90@gmail.com>"]
 readme = "README.md"
@@ -12,6 +12,9 @@ repository.workspace = true
 rust-version.workspace = true
 version.workspace = true
 
+[lib]
+name = "symphonia_codec_adpcm"
+
 [features]
 default = ["std"]
 
@@ -22,10 +25,8 @@ std = ["symphonia-core/std"]
 log = { workspace = true }
 
 [dependencies.symphonia-core]
-version = "0.6.1"
-path = "../symphonia-core"
+workspace = true
 features = ["alloc"]
-default-features = false
 
 [lints]
 workspace = true

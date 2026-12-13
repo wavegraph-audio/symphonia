@@ -6,7 +6,7 @@ An MP3 player can select just `mp3`.
 ```toml
 [dependencies.symphonia]
 package = "wavegraph-symphonia"
-git = "https://github.com/wavegraph-audio/symphonia"
+version = "0.6"
 default-features = false
 features = ["mp3"]
 ```

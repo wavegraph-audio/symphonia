@@ -1,11 +1,11 @@
 # Symphonia ADPCM Codec
 
-[<img alt="Docs.rs" src="https://img.shields.io/badge/docs.rs-symphonia_codec_adpcm-brightgreen?style=for-the-badge" height="22"/>](https://docs.rs/symphonia-codec-adpcm)
+[<img alt="Docs.rs" src="https://img.shields.io/badge/docs.rs-symphonia_codec_adpcm-brightgreen?style=for-the-badge" height="22"/>](https://docs.rs/wavegraph-symphonia-codec-adpcm)
 
 ADPCM audio decoders for Project Symphonia.
 
 > [!NOTE]
-> This crate is part of Symphonia. Please use the [`symphonia`](https://crates.io/crates/symphonia) crate instead of this one directly.
+> This crate is part of Symphonia. Please use the [`wavegraph-symphonia`](https://crates.io/crates/wavegraph-symphonia) crate instead of this one directly.
 
 ## Support
 

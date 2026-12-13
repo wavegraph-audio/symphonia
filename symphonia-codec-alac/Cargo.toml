@@ -1,5 +1,5 @@
 [package]
-name = "symphonia-codec-alac"
+name = "wavegraph-symphonia-codec-alac"
 description = "Pure Rust ALAC decoder (a part of project Symphonia)."
 authors = ["Philip Deljanov <philip.deljanov@gmail.com>"]
 readme = "README.md"
@@ -12,6 +12,9 @@ repository.workspace = true
 rust-version.workspace = true
 version.workspace = true
 
+[lib]
+name = "symphonia_codec_alac"
+
 [features]
 default = ["std"]
 
@@ -20,14 +23,10 @@ alloc = ["symphonia-core/alloc", "symphonia-common/alloc"]
 std = ["alloc", "symphonia-core/std", "symphonia-common/std"]
 
 [dependencies.symphonia-common]
-version = "0.6.1"
-path = "../symphonia-common"
-default-features = false
+workspace = true
 
 [dependencies.symphonia-core]
-version = "0.6.1"
-path = "../symphonia-core"
-default-features = false
+workspace = true
 
 [lints]
 workspace = true

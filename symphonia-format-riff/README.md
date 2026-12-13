@@ -1,11 +1,11 @@
 # Symphonia RIFF (AIFF, AVI, WAVE) Demuxer
 
-[<img alt="Docs.rs" src="https://img.shields.io/badge/docs.rs-symphonia_format_riff-brightgreen?style=for-the-badge" height="22"/>](https://docs.rs/symphonia-format-riff)
+[<img alt="Docs.rs" src="https://img.shields.io/badge/docs.rs-symphonia_format_riff-brightgreen?style=for-the-badge" height="22"/>](https://docs.rs/wavegraph-symphonia-format-riff)
 
 AIFF/AVI/WAVE demuxer for Project Symphonia.
 
 > [!NOTE]
-> This crate is part of Symphonia. Please use the [`symphonia`](https://crates.io/crates/symphonia) crate instead of this one directly.
+> This crate is part of Symphonia. Please use the [`wavegraph-symphonia`](https://crates.io/crates/wavegraph-symphonia) crate instead of this one directly.
 
 ## Support
 

@@ -1,5 +1,5 @@
 [package]
-name = "symphonia-bundle-mp3"
+name = "wavegraph-symphonia-bundle-mp3"
 description = "Pure Rust MP1, MP2, and MP3 demuxer and decoder (a part of project Symphonia)."
 authors = ["Philip Deljanov <philip.deljanov@gmail.com>"]
 readme = "README.md"
@@ -11,6 +11,9 @@ license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 version.workspace = true
+
+[lib]
+name = "symphonia_bundle_mp3"
 
 [features]
 default = ["mp1", "mp2", "mp3", "std"]
@@ -26,12 +29,10 @@ mp3 = ["dep:libm", "dep:symphonia-common"]
 [dependencies]
 log = { workspace = true }
 num-traits = { version = "0.2.19", default-features = false, features = ["libm"] }
-symphonia-core = { version = "0.6.1", path = "../symphonia-core", default-features = false }
+symphonia-core.workspace = true
 
 [dependencies.symphonia-common]
-version = "0.6.1"
-path = "../symphonia-common"
-default-features = false
+workspace = true
 features = ["mpeg-audio-tables"]
 optional = true
 

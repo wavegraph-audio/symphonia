@@ -1,3 +1,7 @@
 [default]
-# ISO BMFF track boxes and QuickTime alias data references use these FourCCs.
-extend-ignore-re = ['b"trak"', 'b"alis"']
+extend-ignore-re = [
+    # ISO BMFF track boxes and QuickTime alias data references use these FourCCs.
+    'b"trak"', 'b"alis"',
+    # The Core Audio Format package uses the file extension in its name.
+    '\bsymphonia-format-caf\b',
+]

@@ -1,5 +1,5 @@
 [package]
-name = "symphonia-metadata"
+name = "wavegraph-symphonia-metadata"
 description = "Project Symphonia multimedia tag and metadata readers."
 authors = ["Philip Deljanov <philip.deljanov@gmail.com>"]
 readme = "README.md"
@@ -11,6 +11,9 @@ license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 version.workspace = true
+
+[lib]
+name = "symphonia_metadata"
 
 [features]
 default = ["std", "ape", "id3v1", "id3v2"]
@@ -42,10 +45,8 @@ regex = { version = "1.9", default-features = false, features = ["unicode"] }
 smallvec = { workspace = true }
 
 [dependencies.symphonia-core]
-version = "0.6.1"
-path = "../symphonia-core"
+workspace = true
 features = ["alloc"]
-default-features = false
 
 [lints]
 workspace = true

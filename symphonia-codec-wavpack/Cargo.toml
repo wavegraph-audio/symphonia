@@ -1,5 +1,6 @@
 [package]
 name = "symphonia-codec-wavpack"
+publish = false
 description = "Pure Rust WacPack decoder (a part of project Symphonia)."
 authors = ["Philip Deljanov <philip.deljanov@gmail.com>"]
 readme = "README.md"
@@ -20,7 +21,7 @@ std = ["symphonia-core/std"]
 
 [dependencies]
 log = { workspace = true }
-symphonia-core = { version = "0.6.1", path = "../symphonia-core", features = ["alloc"], default-features = false }
+symphonia-core = { workspace = true, features = ["alloc"] }
 
 [lints]
 workspace = true

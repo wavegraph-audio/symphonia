@@ -1,6 +1,6 @@
 # Symphonia Common Utilities
 
-[<img alt="Docs.rs" src="https://img.shields.io/badge/docs.rs-symphonia_common-brightgreen?style=for-the-badge" height="22"/>](https://docs.rs/symphonia-common)
+[<img alt="Docs.rs" src="https://img.shields.io/badge/docs.rs-symphonia_common-brightgreen?style=for-the-badge" height="22"/>](https://docs.rs/wavegraph-symphonia-common)
 
 Common utilities for codecs and formats for Project Symphonia.
 
