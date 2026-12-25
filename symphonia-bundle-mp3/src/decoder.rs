@@ -50,7 +50,7 @@ enum State {
     #[cfg(feature = "mp2")]
     Layer2(layer2::Layer2),
     #[cfg(feature = "mp3")]
-    Layer3(layer3::Layer3),
+    Layer3(layer3::Layer3, [f32; layer3::SCRATCH_LEN]),
 }
 
 /// Information available from the four bytes at the start of an MPEG audio frame.
@@ -106,9 +106,14 @@ impl MpaFrameInfo {
 /// }
 /// ```
 pub struct MpaFrameDecoder {
+    stream: Stream,
+    state: State,
+}
+
+// Both storage models enforce the same packet, signal format, and trimming rules.
+struct Stream {
     codec: AudioCodecId,
     opts: AudioDecoderOptions,
-    state: State,
     spec: Option<AudioSpec>,
 }
 
@@ -129,24 +134,33 @@ impl MpaFrameDecoder {
     /// Construct a Layer 1 decoder in caller-owned storage.
     #[cfg(feature = "mp1")]
     pub const fn mp1(opts: AudioDecoderOptions) -> Self {
-        Self { codec: CODEC_ID_MP1, opts, state: State::Layer1(layer1::Layer1::new()), spec: None }
+        Self {
+            stream: Stream::new(CODEC_ID_MP1, opts),
+            state: State::Layer1(layer1::Layer1::new()),
+        }
     }
 
     /// Construct a Layer 2 decoder in caller-owned storage.
     #[cfg(feature = "mp2")]
     pub const fn mp2(opts: AudioDecoderOptions) -> Self {
-        Self { codec: CODEC_ID_MP2, opts, state: State::Layer2(layer2::Layer2::new()), spec: None }
+        Self {
+            stream: Stream::new(CODEC_ID_MP2, opts),
+            state: State::Layer2(layer2::Layer2::new()),
+        }
     }
 
     /// Construct a Layer 3 decoder in caller-owned storage.
     #[cfg(feature = "mp3")]
     pub const fn mp3(opts: AudioDecoderOptions) -> Self {
-        Self { codec: CODEC_ID_MP3, opts, state: State::Layer3(layer3::Layer3::new()), spec: None }
+        Self {
+            stream: Stream::new(CODEC_ID_MP3, opts),
+            state: State::Layer3(layer3::Layer3::new(), [0.0; layer3::SCRATCH_LEN]),
+        }
     }
 
     /// Get the signal specification established by the first successfully decoded packet.
     pub fn spec(&self) -> Option<&AudioSpec> {
-        self.spec.as_ref()
+        self.stream.spec.as_ref()
     }
 
     /// Reset the synthesis history and bit reservoir after a discontinuity in this stream.
@@ -157,7 +171,7 @@ impl MpaFrameDecoder {
             #[cfg(feature = "mp2")]
             State::Layer2(layer) => layer.reset(),
             #[cfg(feature = "mp3")]
-            State::Layer3(layer) => layer.reset(),
+            State::Layer3(layer, _) => layer.reset(),
         }
     }
 
@@ -173,6 +187,100 @@ impl MpaFrameDecoder {
         &mut self,
         packet: &PacketRef<'_>,
         output: &mut O,
+    ) -> Result<Range<usize>> {
+        match &mut self.state {
+            #[cfg(feature = "mp1")]
+            State::Layer1(layer) => self.stream.decode_into(packet, output, layer),
+            #[cfg(feature = "mp2")]
+            State::Layer2(layer) => self.stream.decode_into(packet, output, layer),
+            #[cfg(feature = "mp3")]
+            State::Layer3(layer, scratch) => {
+                self.stream.decode_into(packet, output, &mut layer.with_scratch(scratch))
+            }
+        }
+    }
+}
+
+/// Decodes Layer III packets with caller-provided spectral storage.
+///
+/// Keep one decoder per stream. Each owns its bit reservoir, overlap samples, and synthesis
+/// history. Streams decoded in turn can share one workspace, saving 9 KiB of persistent
+/// storage per stream compared with [`MpaFrameDecoder`]. No allocation is required.
+///
+/// A stereo output buffer sized for larger codecs can lend its unused tail to the decoder.
+/// Each MP3 packet produces at most 1,152 PCM frames per channel.
+///
+/// ```
+/// use symphonia_bundle_mp3::Mp3FrameDecoder;
+/// use symphonia_core::errors::Result;
+/// use symphonia_core::packet::PacketRef;
+///
+/// fn decode(
+///     decoder: &mut Mp3FrameDecoder,
+///     packet: &PacketRef<'_>,
+///     planes: &mut [[f32; 4608]; 2],
+/// ) -> Result<core::ops::Range<usize>> {
+///     let [left, right] = planes;
+///     let (left, scratch) = left.split_at_mut(1152);
+///     decoder.decode_with_scratch(packet, &mut [left, &mut right[..1152]], scratch)
+/// }
+/// ```
+#[cfg(feature = "mp3")]
+pub struct Mp3FrameDecoder {
+    stream: Stream,
+    layer: layer3::Layer3,
+}
+
+#[cfg(feature = "mp3")]
+impl Mp3FrameDecoder {
+    /// Number of `f32` values required for two granules of two 576-line spectra each.
+    pub const SCRATCH_LEN: usize = layer3::SCRATCH_LEN;
+
+    /// Construct an MP3 decoder without reserving spectral storage.
+    pub const fn new(opts: AudioDecoderOptions) -> Self {
+        Self { stream: Stream::new(CODEC_ID_MP3, opts), layer: layer3::Layer3::new() }
+    }
+
+    /// Get the signal specification established by the first successfully decoded packet.
+    pub fn spec(&self) -> Option<&AudioSpec> {
+        self.stream.spec.as_ref()
+    }
+
+    /// Clear the bit reservoir and filter histories after a seek, retaining the signal format.
+    pub fn reset(&mut self) {
+        self.layer.reset();
+    }
+
+    /// Decode one complete MP3 packet with the output and trim rules of
+    /// [`MpaFrameDecoder::decode_into`].
+    ///
+    /// Supply at least [`Self::SCRATCH_LEN`] floats. Their initial contents do not matter.
+    /// The decoder leaves any additional elements untouched. An undersized workspace or
+    /// output returns [`Error::LimitError`] before consuming any stream state, so the caller
+    /// can retry the same packet.
+    pub fn decode_with_scratch<O: PlanarAudioOutput<f32> + ?Sized>(
+        &mut self,
+        packet: &PacketRef<'_>,
+        output: &mut O,
+        scratch: &mut [f32],
+    ) -> Result<Range<usize>> {
+        let scratch = scratch
+            .first_chunk_mut::<{ Self::SCRATCH_LEN }>()
+            .ok_or(Error::LimitError("mp3: insufficient spectral scratch space"))?;
+        self.stream.decode_into(packet, output, &mut self.layer.with_scratch(scratch))
+    }
+}
+
+impl Stream {
+    const fn new(codec: AudioCodecId, opts: AudioDecoderOptions) -> Self {
+        Self { codec, opts, spec: None }
+    }
+
+    fn decode_into<O: PlanarAudioOutput<f32> + ?Sized>(
+        &mut self,
+        packet: &PacketRef<'_>,
+        output: &mut O,
+        layer: &mut impl Layer,
     ) -> Result<Range<usize>> {
         let mut reader = packet.as_buf_reader();
         let word = header::read_frame_header_word_no_sync(&mut reader)?;
@@ -200,14 +308,7 @@ impl MpaFrameDecoder {
                     .ok_or(Error::LimitError("mpa: insufficient output space"))?;
             }
         }
-        match &mut self.state {
-            #[cfg(feature = "mp1")]
-            State::Layer1(layer) => layer.decode(&mut reader, &header, planes)?,
-            #[cfg(feature = "mp2")]
-            State::Layer2(layer) => layer.decode(&mut reader, &header, planes)?,
-            #[cfg(feature = "mp3")]
-            State::Layer3(layer) => layer.decode(&mut reader, &header, planes)?,
-        }
+        layer.decode(&mut reader, &header, planes)?;
         self.spec.get_or_insert(spec);
 
         if !self.opts.gapless {

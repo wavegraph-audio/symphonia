@@ -102,7 +102,7 @@
 //!
 //! ## Warnings
 //!
-//! * SemVer compatibilty is **not** guaranteed. Be prepared for build failures.
+//! * SemVer compatibility is **not** guaranteed. Be prepared for build failures.
 //! * Experimental features and their associated feature flags **may be removed at any time.**
 //! * Functionality **may change or break at any time.**
 //! * Again, **never** use in any production application.
@@ -135,6 +135,8 @@ pub mod default {
         pub use symphonia_bundle_flac::FlacDecoder;
         #[cfg(feature = "flac")]
         pub use symphonia_bundle_flac::{FlacFrameDecoder, FlacStreamInfo};
+        #[cfg(feature = "mp3")]
+        pub use symphonia_bundle_mp3::Mp3FrameDecoder;
         #[cfg(all(feature = "alloc", any(feature = "mp1", feature = "mp2", feature = "mp3")))]
         pub use symphonia_bundle_mp3::MpaDecoder;
         #[cfg(any(feature = "mp1", feature = "mp2", feature = "mp3"))]

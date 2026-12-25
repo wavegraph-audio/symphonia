@@ -59,13 +59,7 @@ fn layer3_retry_trim_and_reset() -> Result<()> {
     use symphonia_core::codecs::audio::{AudioCodecParameters, AudioDecoder};
     use symphonia_core::errors::Error;
 
-    let mut first = [0; 384];
-    first[..4].copy_from_slice(&[0xff, 0xfb, 0x94, 0]);
-    let mut second = first;
-    // The second packet points one byte back into the first. Its first left granule
-    // codes one pair (+1, 0) with Huffman table 1 and global gain 210.
-    first[383] = 0x40;
-    second[4..12].copy_from_slice(&[0, 0x80, 0, 3, 0, 0xe9, 0, 0x20]);
+    let [first, second] = dependent_packets();
 
     let opts = AudioDecoderOptions::default();
     let mut decoder = MpaFrameDecoder::try_new(CODEC_ID_MP3, &opts)?;
@@ -122,5 +116,86 @@ fn layer3_retry_trim_and_reset() -> Result<()> {
     let packet = PacketRef::new(0, Timestamp::ZERO, Duration::new(1152), &second);
     decoder.decode_into(&packet, &mut out)?;
     assert!(out.iter().flatten().all(|&v| v == 0.0));
+    Ok(())
+}
+
+#[cfg(feature = "mp3")]
+fn dependent_packets() -> [[u8; 384]; 2] {
+    let mut first = [0; 384];
+    first[..4].copy_from_slice(&[0xff, 0xfb, 0x94, 0]);
+    let mut second = first;
+    // The second packet points one byte back into the first. Its first left granule
+    // codes one pair (+1, 0) with Huffman table 1 and global gain 210.
+    first[383] = 0x40;
+    second[4..12].copy_from_slice(&[0, 0x80, 0, 3, 0, 0xe9, 0, 0x20]);
+    [first, second]
+}
+
+#[cfg(feature = "mp3")]
+#[test]
+fn layer3_shared_scratch_keeps_streams_independent() -> Result<()> {
+    use symphonia_bundle_mp3::Mp3FrameDecoder;
+    use symphonia_core::errors::Error;
+
+    const LEN: usize = Mp3FrameDecoder::SCRATCH_LEN;
+    assert_eq!(LEN * size_of::<f32>(), 9216);
+    assert!(size_of::<Mp3FrameDecoder>() + 9216 <= size_of::<MpaFrameDecoder>());
+
+    let opts = AudioDecoderOptions::default();
+    let mut stream = Mp3FrameDecoder::new(opts);
+    let mut other = Mp3FrameDecoder::new(opts);
+    let mut reference = MpaFrameDecoder::mp3(opts);
+    let mut expected = [[0.0; 1152]; 2];
+    let mut planes = [[2.0; 4608]; 2];
+    let [left, right] = &mut planes;
+    let (left, scratch) = left.split_at_mut(1152);
+    let mut out = [left, &mut right[..1152]];
+    let [first, second] = dependent_packets();
+    let mut dependent = PacketRef::new(0, Timestamp::ZERO, Duration::new(1068), &second);
+    dependent.trim_start = Duration::new(31);
+    dependent.trim_end = Duration::new(53);
+    let silent = PacketRef::new(0, Timestamp::ZERO, Duration::new(1152), &first);
+    let mut other_bytes = first;
+    other_bytes[383] = 0;
+    let other_packet = PacketRef::new(0, Timestamp::ZERO, Duration::new(1152), &other_bytes);
+
+    assert!(stream.spec().is_none());
+    for (i, packet) in [&silent, &dependent, &silent].into_iter().enumerate() {
+        scratch[..LEN].fill(f32::NAN);
+        if i == 1 {
+            // A failed reservation must leave the back-reference available for a retry.
+            assert!(matches!(
+                stream.decode_with_scratch(packet, &mut out, &mut scratch[..LEN - 1]),
+                Err(Error::LimitError(_))
+            ));
+            assert!(matches!(
+                stream.decode_with_scratch(packet, &mut out[..1], scratch),
+                Err(Error::LimitError(_))
+            ));
+            assert!(scratch[..LEN].iter().all(|v| v.is_nan()));
+        }
+        let range = reference.decode_into(packet, &mut expected)?;
+        assert_eq!(stream.decode_with_scratch(packet, &mut out, scratch)?, range);
+        assert_eq!(stream.spec(), reference.spec());
+        assert_eq!(out[0], expected[0]);
+        assert_eq!(out[1], expected[1]);
+        if i == 1 {
+            assert_eq!(range, 31..1099);
+            assert!(out[0].iter().any(|&s| s != 0.0));
+        }
+
+        // The silent stream supplies a different reservoir byte. It must neither replace
+        // the first stream's back-reference nor pick up its overlap or synthesis history.
+        other.decode_with_scratch(&other_packet, &mut out, scratch)?;
+        assert!(out.iter().flat_map(|p| p.iter()).all(|&s| s == 0.0));
+        assert!(scratch[LEN..].iter().all(|&s| s == 2.0));
+    }
+
+    // After resetting, the back-reference in a fresh first packet is unavailable.
+    stream.reset();
+    assert_eq!(stream.spec(), reference.spec());
+    scratch[..LEN].fill(f32::NAN);
+    stream.decode_with_scratch(&dependent, &mut out, &mut scratch[..LEN])?;
+    assert!(out.iter().flat_map(|p| p.iter()).all(|&s| s == 0.0));
     Ok(())
 }

@@ -5,8 +5,6 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-use symphonia_core::errors::{Result, decode_error};
-
 use crate::common::{ChannelMode, FrameHeader, Mode};
 
 use super::{Granule, common::*};
@@ -392,8 +390,8 @@ fn process_intensity_short_block(
 pub(super) fn stereo(
     header: &FrameHeader,
     granule: &mut Granule,
-    ch: &mut [[f32; 576]; 2],
-) -> Result<()> {
+    [ch0, ch1]: &mut [&mut [f32; 576]; 2],
+) {
     // Determine whether mid-side, and/or intensity stereo coding is used.
     let (mid_side, intensity) = match header.channel_mode {
         ChannelMode::JointStereo(Mode::Layer3 { mid_side, intensity }) => (mid_side, intensity),
@@ -403,16 +401,7 @@ pub(super) fn stereo(
             // this function.
             panic!("invalid mode extension for layer 3 stereo decoding")
         }
-        _ => return Ok(()),
-    };
-
-    // Split the sample buffer into two channels.
-    let (ch0, ch1) = {
-        let (ch0, ch1) = match ch.split_first_mut() {
-            Some(v) => v,
-            None => return decode_error("mp3: stereo channel pair is empty"),
-        };
-        (ch0, &mut ch1[0])
+        _ => return,
     };
 
     // Joint stereo processing as specified in layer 3 is a combination of mid-side, and intensity
@@ -453,6 +442,4 @@ pub(super) fn stereo(
         granule.channels[0].rzero = end;
         granule.channels[1].rzero = end;
     }
-
-    Ok(())
 }
