@@ -18,6 +18,9 @@ use symphonia_core::util::bits::sign_extend_leq32_to_i32;
 use super::frame::*;
 use super::validate::Validator;
 
+#[cfg(test)]
+mod tests;
+
 /// FLAC packet decoder with caller-owned output. The decoded samples are left-aligned in `i32`.
 ///
 /// A packet contains one complete FLAC frame including its CRC-16. Configure the decoder once
@@ -111,10 +114,10 @@ impl FlacFrameDecoder {
                 .ok_or(Error::LimitError("flac: insufficient output space"))?;
         }
 
-        let mut bs = BitReaderLtr::new(reader.read_buf_bytes_available_ref());
+        let mut bs = FrameBits::new(reader.read_buf_bytes_available_ref());
         self.read_channels(&mut bs, &header.channel_assignment, planes)?;
-        let padding = bs.bits_left();
-        if padding > 7 || (padding != 0 && bs.read_bits_leq32(padding as u32)? != 0) {
+        let padding = bs.bits.bits_left();
+        if padding > 7 || (padding != 0 && bs.bits.read_bits_leq32(padding as u32)? != 0) {
             return decode_error("flac: invalid frame padding or length");
         }
         if let Some(validator) = &mut self.validator {
@@ -136,7 +139,7 @@ impl FlacFrameDecoder {
 
     fn read_channels(
         &self,
-        bs: &mut BitReaderLtr<'_>,
+        bs: &mut FrameBits<'_>,
         assignment: &ChannelAssignment,
         planes: &mut [&mut [i32]],
     ) -> Result<()> {
@@ -159,10 +162,12 @@ impl FlacFrameDecoder {
             ChannelAssignment::MidSide => {
                 read_subframe(bs, bps, first)?;
                 read_side(bs, bps, second, |i, side| {
-                    // The low bit of side recovers the rounding lost in the encoded mean.
-                    let mid = (i64::from(first[i]) << 1) | (side & 1);
-                    first[i] = ((mid + side) >> 1) as i32;
-                    ((mid - side) >> 1) as i32
+                    // With S = L - R, the encoded mid is floor((L + R) / 2) = R + floor(S / 2).
+                    // An arithmetic shift rounds negative odd values down. Halve the full
+                    // 33-bit side before narrowing, then recover both samples modulo 2^32.
+                    let right = first[i].wrapping_sub((side >> 1) as i32);
+                    first[i] = right.wrapping_add(side as i32);
+                    right
                 })?;
             }
             ChannelAssignment::RightSide => {
@@ -252,22 +257,22 @@ fn subframe_header<B: ReadBitsLtr>(bs: &mut B, frame_bps: u32) -> Result<(SubFra
     Ok((subframe_type, dropped_bps))
 }
 
-fn read_subframe<B: ReadBitsLtr>(bs: &mut B, frame_bps: u32, buf: &mut [i32]) -> Result<()> {
-    let (kind, dropped) = subframe_header(bs, frame_bps)?;
+fn read_subframe(bs: &mut FrameBits<'_>, frame_bps: u32, buf: &mut [i32]) -> Result<()> {
+    let (kind, dropped) = subframe_header(&mut bs.bits, frame_bps)?;
     decode_subframe(bs, kind, frame_bps - dropped, buf)?;
     samples_shl(dropped, buf);
     Ok(())
 }
 
-fn decode_subframe<B: ReadBitsLtr>(
-    bs: &mut B,
+fn decode_subframe(
+    bs: &mut FrameBits<'_>,
     subframe_type: SubFrameType,
     bps: u32,
     buf: &mut [i32],
 ) -> Result<()> {
     match subframe_type {
-        SubFrameType::Constant => decode_constant(bs, bps, buf),
-        SubFrameType::Verbatim => decode_verbatim(bs, bps, buf),
+        SubFrameType::Constant => decode_constant(&mut bs.bits, bps, buf),
+        SubFrameType::Verbatim => decode_verbatim(&mut bs.bits, bps, buf),
         SubFrameType::FixedLinear(order) => decode_fixed_linear(bs, bps, order, buf),
         SubFrameType::Linear(order) => decode_linear(bs, bps, order, buf),
     }
@@ -300,8 +305,8 @@ fn decode_verbatim<B: ReadBitsLtr>(bs: &mut B, bps: u32, buf: &mut [i32]) -> Res
     Ok(())
 }
 
-fn decode_fixed_linear<B: ReadBitsLtr>(
-    bs: &mut B,
+fn decode_fixed_linear(
+    bs: &mut FrameBits<'_>,
     bps: u32,
     order: u32,
     buf: &mut [i32],
@@ -311,22 +316,18 @@ fn decode_fixed_linear<B: ReadBitsLtr>(
     }
 
     // The first `order` samples are encoded verbatim to warm-up the LPC decoder.
-    decode_verbatim(bs, bps, &mut buf[..order as usize])?;
+    decode_verbatim(&mut bs.bits, bps, &mut buf[..order as usize])?;
 
     // Decode the residuals for the predicted samples.
     decode_residual(bs, order, buf)?;
 
-    // Run the Fixed predictor (appends to residuals).
-    //
-    // TODO: The fixed predictor uses 64-bit accumulators by default to support bps > 26. On 64-bit
-    // machines, this is preferable, but on 32-bit machines if bps <= 26, run a 32-bit predictor,
-    // and fallback to the 64-bit predictor if necessary (which is basically never).
+    // Integrate the differences starting from the warm-up samples.
     fixed_predict(order, buf);
 
     Ok(())
 }
 
-fn decode_linear<B: ReadBitsLtr>(bs: &mut B, bps: u32, order: u32, buf: &mut [i32]) -> Result<()> {
+fn decode_linear(bs: &mut FrameBits<'_>, bps: u32, order: u32, buf: &mut [i32]) -> Result<()> {
     if order as usize > buf.len() {
         return decode_error("flac: predictor order is greater than the block size");
     }
@@ -335,10 +336,10 @@ fn decode_linear<B: ReadBitsLtr>(bs: &mut B, bps: u32, order: u32, buf: &mut [i3
     debug_assert!(order > 0 && order <= 32);
 
     // The first `order` samples are encoded verbatim to warm-up the LPC decoder.
-    decode_verbatim(bs, bps, &mut buf[0..order as usize])?;
+    decode_verbatim(&mut bs.bits, bps, &mut buf[0..order as usize])?;
 
     let mut qlp_coeffs = [0; 32];
-    let qlp_coeff_shift = read_coefficients(bs, &mut qlp_coeffs[32 - order as usize..])?;
+    let qlp_coeff_shift = read_coefficients(&mut bs.bits, &mut qlp_coeffs[32 - order as usize..])?;
     decode_residual(bs, order, buf)?;
 
     // Helper function to dispatch to a predictor with a maximum order of N.
@@ -382,13 +383,13 @@ fn read_coefficients<B: ReadBitsLtr>(bs: &mut B, coeffs: &mut [i32]) -> Result<u
 
 // Restore each side sample directly into the destination plane. A 32-bit source has a
 // 33-bit side channel. Only the LPC history needs wide storage, independent of block size.
-fn read_side<B: ReadBitsLtr>(
-    bs: &mut B,
+fn read_side(
+    bs: &mut FrameBits<'_>,
     bps: u32,
     buf: &mut [i32],
     mut restore: impl FnMut(usize, i64) -> i32,
 ) -> Result<()> {
-    let (kind, wasted) = subframe_header(bs, bps + 1)?;
+    let (kind, wasted) = subframe_header(&mut bs.bits, bps + 1)?;
     let width = bps + 1 - wasted;
     if width <= 32 {
         decode_subframe(bs, kind, width, buf)?;
@@ -400,14 +401,14 @@ fn read_side<B: ReadBitsLtr>(
 
     match kind {
         SubFrameType::Constant => {
-            let side = bs.read_bits_leq64_signed(33)?;
+            let side = bs.bits.read_bits_leq64_signed(33)?;
             for (i, sample) in buf.iter_mut().enumerate() {
                 *sample = restore(i, side);
             }
         }
         SubFrameType::Verbatim => {
             for (i, sample) in buf.iter_mut().enumerate() {
-                *sample = restore(i, bs.read_bits_leq64_signed(33)?);
+                *sample = restore(i, bs.bits.read_bits_leq64_signed(33)?);
             }
         }
         SubFrameType::FixedLinear(order) | SubFrameType::Linear(order) => {
@@ -417,7 +418,7 @@ fn read_side<B: ReadBitsLtr>(
             }
             let mut history = [0i64; 32];
             for value in &mut history[..order] {
-                *value = bs.read_bits_leq64_signed(33)?;
+                *value = bs.bits.read_bits_leq64_signed(33)?;
             }
             let mut coeffs = [0i32; 32];
             let coeffs = &mut coeffs[..order];
@@ -436,7 +437,7 @@ fn read_side<B: ReadBitsLtr>(
                     coeffs.copy_from_slice(fixed);
                     0
                 }
-                _ => read_coefficients(bs, coeffs)?,
+                _ => read_coefficients(&mut bs.bits, coeffs)?,
             };
             // RFC 9639 limits residuals to signed 32-bit values, including for side channels.
             decode_residual(bs, order as u32, buf)?;
@@ -576,12 +577,95 @@ fn residual_layout<B: ReadBitsLtr>(
     Ok((n_partition_samples, param_bit_width))
 }
 
-fn decode_residual<B: ReadBitsLtr>(
-    bs: &mut B,
-    n_prelude_samples: u32,
-    buf: &mut [i32],
-) -> Result<()> {
-    let (n_partition_samples, param_bit_width) = residual_layout(bs, n_prelude_samples, buf.len())?;
+/// Keep the packet slice alongside the bit reader so Rice partitions can be read
+/// a word at a time without copying the compressed bytes.
+struct FrameBits<'a> {
+    data: &'a [u8],
+    bits: BitReaderLtr<'a>,
+}
+
+impl<'a> FrameBits<'a> {
+    fn new(data: &'a [u8]) -> Self {
+        Self { data, bits: BitReaderLtr::new(data) }
+    }
+
+    /// Read signed residuals with Rice parameter k (RFC 9639, Section 9.2.7.2).
+    fn read_rice(&mut self, k: u32, mut buf: &mut [i32]) -> Result<()> {
+        while !buf.is_empty() {
+            // Two complete words are enough to start the loop at any bit alignment.
+            if self.bits.bits_left() >= 64 {
+                let decoded = self.read_rice_words(k, buf)?;
+                buf = &mut buf[decoded..];
+            }
+
+            // Read one long code or tail sample with the checked reader. A single
+            // outlier must not force the rest of the partition down this path.
+            let Some((sample, rest)) = buf.split_first_mut()
+            else {
+                break;
+            };
+            let q = self.bits.read_unary_zeros()?;
+            let r = self.bits.read_bits_leq32(k)?;
+            *sample = rice_signed_to_i32((q << k) | r);
+            buf = rest;
+        }
+        Ok(())
+    }
+
+    /// Decode the longest prefix that fits the word loop and return its sample count.
+    fn read_rice_words(&mut self, k: u32, buf: &mut [i32]) -> Result<usize> {
+        // Start at the byte containing the next unread bit. If the remainder of that
+        // byte holds b bits, skip its first (8 - b) mod 8 bits.
+        let left = self.bits.bits_left();
+        let data = &self.data[self.data.len() - left.div_ceil(8) as usize..];
+        let skip = (left.wrapping_neg() & 7) as u32;
+
+        // Preload a word, leaving the unread bits left-aligned in a 64-bit register.
+        let mut decoded = 0;
+        let (head, mut bytes) = data.split_first_chunk::<4>().expect("at least 64 bits");
+        let mut cache = u64::from(u32::from_be_bytes(*head)) << (32 + skip);
+        let mut available = 32 - skip;
+        let mask = (1u32 << k) - 1;
+        for sample in buf.iter_mut() {
+            // Append 32 bits below the current prefix. With fewer than 32 bits
+            // remaining the shift is in 1..=32, and the cache cannot overflow.
+            if available < 32 {
+                let Some((word, tail)) = bytes.split_first_chunk::<4>()
+                else {
+                    break;
+                };
+                cache |= u64::from(u32::from_be_bytes(*word)) << (32 - available);
+                available += 32;
+                bytes = tail;
+            }
+
+            // A code has q zeros, a stop bit, and k remainder bits. An all-zero
+            // word yields q = 32, so the length check covers a missing stop bit.
+            let word = (cache >> 32) as u32;
+            let q = word.leading_zeros();
+            let len = q + 1 + k;
+            if len > 32 {
+                break;
+            }
+            let r = (word >> (32 - len)) & mask;
+            *sample = rice_signed_to_i32((q << k) | r);
+            cache <<= len;
+            available -= len;
+            decoded += 1;
+        }
+
+        // Return any unconsumed bits to the ordinary reader, including lookahead
+        // into the next partition. At most seven leading bits need discarding.
+        let end = data.len() - bytes.len();
+        self.bits = BitReaderLtr::new(&data[end - available.div_ceil(8) as usize..]);
+        self.bits.ignore_bits(available.wrapping_neg() & 7)?;
+        Ok(decoded)
+    }
+}
+
+fn decode_residual(bs: &mut FrameBits<'_>, n_prelude_samples: u32, buf: &mut [i32]) -> Result<()> {
+    let (n_partition_samples, param_bit_width) =
+        residual_layout(&mut bs.bits, n_prelude_samples, buf.len())?;
 
     // Decode the first partition as it may have less than n_partition_samples samples.
     decode_rice_partition(
@@ -598,30 +682,23 @@ fn decode_residual<B: ReadBitsLtr>(
     Ok(())
 }
 
-fn decode_rice_partition<B: ReadBitsLtr>(
-    bs: &mut B,
+fn decode_rice_partition(
+    bs: &mut FrameBits<'_>,
     param_bit_width: u32,
     buf: &mut [i32],
 ) -> Result<()> {
     // Read the encoding parameter, generally the Rice parameter.
-    let rice_param = bs.read_bits_leq32(param_bit_width)?;
+    let rice_param = bs.bits.read_bits_leq32(param_bit_width)?;
 
     // If the Rice parameter is all 1s (e.g., 0xf for a 4bit parameter, 0x1f for a 5bit parameter),
     // then it indicates that residuals in this partition are not Rice encoded, rather they are
     // binary encoded. Conversely, if the parameter is less than this value, the residuals are Rice
     // encoded.
     if rice_param < (1 << param_bit_width) - 1 {
-        // println!("\t\t\tPartition (Rice): n_residuals={}, rice_param={}", buf.len(), rice_param);
-
-        // Read each rice encoded residual and store in buffer.
-        for sample in buf.iter_mut() {
-            let q = bs.read_unary_zeros()?;
-            let r = bs.read_bits_leq32(rice_param)?;
-            *sample = rice_signed_to_i32((q << rice_param) | r);
-        }
+        bs.read_rice(rice_param, buf)?;
     }
     else {
-        let residual_bits = bs.read_bits_leq32(5)?;
+        let residual_bits = bs.bits.read_bits_leq32(5)?;
 
         // trace!(
         //     "\t\t\tpartition (Binary): n_residuals={}, residual_bits={}",
@@ -636,7 +713,8 @@ fn decode_rice_partition<B: ReadBitsLtr>(
 
         // Read each binary encoded residual and store in buffer.
         for sample in buf.iter_mut() {
-            *sample = sign_extend_leq32_to_i32(bs.read_bits_leq32(residual_bits)?, residual_bits);
+            *sample =
+                sign_extend_leq32_to_i32(bs.bits.read_bits_leq32(residual_bits)?, residual_bits);
         }
     }
 
@@ -689,64 +767,67 @@ fn verify_rice_signed_to_i32() {
     assert_eq!(rice_signed_to_i32(u32::MAX), -2_147_483_648);
 }
 
+/// Undo the order-N fixed predictor by summing its residuals N times (RFC 9639, Section 9.2.5).
 fn fixed_predict(order: u32, buf: &mut [i32]) {
-    debug_assert!(order <= 4);
+    // Write D x[i] = x[i] - x[i - 1]. The fixed predictors encode D^N x[i]. For
+    // example, D^2 x[i] = x[i] - 2 x[i - 1] + x[i - 2]. All operations are additions
+    // and subtractions, so reducing modulo 2^32 preserves the final i32 exactly.
+    fn integrate<const N: usize>(buf: &mut [i32]) {
+        let (warmup, residuals) = buf.split_at_mut(N);
+        let mut history = [Wrapping(0i32); 4];
 
-    // The Fixed Predictor is just a hard-coded version of the Linear Predictor up to order 4 and
-    // with fixed coefficients. Some cases may be simplified such as orders 0 and 1. For orders 2
-    // through 4, use the same IIR-style algorithm as the Linear Predictor.
+        // Each warm-up sample supplies one more difference. After sample i, history[j]
+        // holds D^j x[i] for j <= i. Save each value before subtracting its predecessor.
+        for (i, &sample) in warmup.iter().enumerate() {
+            let mut value = Wrapping(sample);
+            for prev in &mut history[..=i] {
+                let old = *prev;
+                *prev = value;
+                value -= old;
+            }
+        }
+
+        // Invert D from the highest difference down to the sample itself. With N known
+        // at compile time, each output needs just N wrapping additions and no products.
+        let [mut sample, mut first, mut second, mut third] = history;
+        for residual in residuals {
+            let mut value = Wrapping(*residual);
+            if N >= 4 {
+                third += value;
+                value = third;
+            }
+            if N >= 3 {
+                second += value;
+                value = second;
+            }
+            if N >= 2 {
+                first += value;
+                value = first;
+            }
+            sample += value;
+            *residual = sample.0;
+        }
+    }
+
     match order {
-        // A 0th order predictor always predicts 0, and therefore adds nothing to any of the samples
-        // in buf. Do nothing.
         0 => (),
-        // A 1st order predictor always returns the previous sample since the polynomial is:
-        // s(i) = 1*s(i),
-        1 => {
-            for i in 1..buf.len() {
-                buf[i] = buf[i].wrapping_add(buf[i - 1]);
-            }
-        }
-        // A 2nd order predictor uses the polynomial: s(i) = 2*s(i-1) - 1*s(i-2).
-        2 => {
-            for i in 2..buf.len() {
-                let a = Wrapping(-1) * Wrapping(i64::from(buf[i - 2]));
-                let b = Wrapping(2) * Wrapping(i64::from(buf[i - 1]));
-                buf[i] = buf[i].wrapping_add((a + b).0 as i32);
-            }
-        }
-        // A 3rd order predictor uses the polynomial: s(i) = 3*s(i-1) - 3*s(i-2) + 1*s(i-3).
-        3 => {
-            for i in 3..buf.len() {
-                let a = Wrapping(1) * Wrapping(i64::from(buf[i - 3]));
-                let b = Wrapping(-3) * Wrapping(i64::from(buf[i - 2]));
-                let c = Wrapping(3) * Wrapping(i64::from(buf[i - 1]));
-                buf[i] = buf[i].wrapping_add((a + b + c).0 as i32);
-            }
-        }
-        // A 4th order predictor uses the polynomial:
-        // s(i) = 4*s(i-1) - 6*s(i-2) + 4*s(i-3) - 1*s(i-4).
-        4 => {
-            for i in 4..buf.len() {
-                let a = Wrapping(-1) * Wrapping(i64::from(buf[i - 4]));
-                let b = Wrapping(4) * Wrapping(i64::from(buf[i - 3]));
-                let c = Wrapping(-6) * Wrapping(i64::from(buf[i - 2]));
-                let d = Wrapping(4) * Wrapping(i64::from(buf[i - 1]));
-                buf[i] = buf[i].wrapping_add((a + b + c + d).0 as i32);
-            }
-        }
+        1 => integrate::<1>(buf),
+        2 => integrate::<2>(buf),
+        3 => integrate::<3>(buf),
+        4 => integrate::<4>(buf),
         _ => unreachable!(),
-    };
+    }
 }
 
-/// Generalized Linear Predictive Coding (LPC) decoder. The exact number of coefficients given is
-/// specified by `order`. Coefficients must be stored in reverse order in `coeffs` with the first
-/// coefficient at index 31. Coefficients at indices less than 31 - `order` must be 0.
-/// It is expected that the first `order` samples in `buf` are warm-up samples.
+/// Reconstruct a linear predictive coding (LPC) subframe in place. The first `order`
+/// samples are warm-up samples. Coefficients run from oldest to newest, padded on
+/// the left with `N - order` zeros so several orders can share one inner loop.
+/// The predictor shifts the dot product right by `coeff_shift` before adding the residual.
 fn lpc_predict<const N: usize>(order: usize, coeffs: &[i32; N], coeff_shift: u32, buf: &mut [i32]) {
     // Order must be less than or equal to the number of coefficients.
     debug_assert!(order <= coeffs.len());
 
-    // Order must be less than to equal to the number of samples the buffer can hold.
+    // The block must contain all the warm-up samples.
     debug_assert!(order <= buf.len());
 
     // The main, efficient, predictor loop needs N previous samples to run. Since order <= N,
@@ -768,14 +849,39 @@ fn lpc_predict<const N: usize>(order: usize, coeffs: &[i32; N], coeff_shift: u32
         return;
     }
 
-    // Main predictor loop. Calculate each sample by applying what is essentially an IIR filter.
+    // A linear predictor forms a signed dot product before the right shift (RFC 9639,
+    // Section 9.2.6). The product of a signed 15-bit coefficient and a signed 32-bit
+    // sample needs at most 47 bits. Summing up to 32 products adds five bits, so i64
+    // suffices. Even 16-bit stereo can require a 17-bit side sample.
     for i in N..buf.len() {
-        let predicted = coeffs
-            .iter()
-            .zip(&buf[i - N..i])
-            .map(|(&c, &s)| i64::from(c) * i64::from(s))
-            .sum::<i64>();
+        let history = buf[i - N..i].first_chunk::<N>().expect("N previous samples");
+        let predicted = predict(coeffs, history);
 
         buf[i] = buf[i].wrapping_add((predicted >> coeff_shift) as i32);
     }
+}
+
+/// Multiply the chronological samples by the corresponding LPC coefficients.
+#[inline(always)]
+fn predict<const N: usize>(coeffs: &[i32; N], history: &[i32; N]) -> i64 {
+    // Expand the subset orders even in size-optimized builds. Each constant test
+    // disappears, and pi32v2 can use signed 32 x 32 multiply-accumulates directly.
+    let mut sum = 0;
+    if N <= 12 {
+        macro_rules! taps {
+            ($($i:literal),*) => {
+                $(if $i < N {
+                    sum += i64::from(coeffs[$i]) * i64::from(history[$i]);
+                })*
+            };
+        }
+        taps!(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11);
+    }
+    else {
+        // Keep the uncommon long predictors compact.
+        for i in 0..N {
+            sum += i64::from(coeffs[i]) * i64::from(history[i]);
+        }
+    }
+    sum
 }
