@@ -19,7 +19,7 @@ binary's target dependency graph when building firmware.
 
 | Audio file | Cargo features | Reader | Decoder |
 | --- | --- | --- | --- |
-| MP3, including LAME-encoded files | `mp3` | `MpaPacketReader` | `MpaFrameDecoder` |
+| MP3, including LAME-encoded files | `mp3` | `MpaPacketReader` | `MpaFrameDecoder` or `Mp3FrameDecoder` |
 | PCM WAVE | `wav,pcm` | `PcmFileReader` | `PcmFrameDecoder` |
 | PCM AIFF and AIFF-C | `aiff,pcm` | `PcmFileReader` | `PcmFrameDecoder` |
 | Native FLAC | `flac` | `FlacPacketReader` | `FlacFrameDecoder` |
@@ -74,10 +74,31 @@ ADTS, and Ogg readers support sequential playback. Indexed cues for these format
 additional work, including restoring the MP3 bit reservoir or Vorbis overlap state
 when starting midstream.
 
-On the 32-bit FM-1 target, the Layer III decoder occupies 24,104 bytes. Two 1,152-frame
-`f32` output planes use 9,216 bytes, and a packet buffer sized for the largest supported
-MPEG frame uses 2,881 bytes. Together these use 36,201 bytes before the file reader,
-stack, and DMA buffers. The decoder and planes can live in static storage.
+On the 32-bit FM-1 target, `MpaFrameDecoder` with just the `mp3` feature occupies
+24,104 bytes. Two 1,152-frame `f32` output planes use 9,216 bytes, and a packet buffer
+sized for the largest supported MPEG frame uses 2,881 bytes. Together these use 36,201
+bytes before the file reader, stack, and DMA buffers. The decoder and planes can live
+in static storage.
+
+## Sharing MP3 scratch between streams
+
+For two decks, keep one `symphonia::default::codecs::Mp3FrameDecoder` per stream. Each
+keeps its own bit reservoir, hybrid overlap, and synthesis history. The spectral
+workspace can be reused immediately after decoding a packet. An MPEG-1 packet contains
+two granules of up to two channels with 576 spectral lines each, so
+`Mp3FrameDecoder::SCRATCH_LEN` is 2 x 2 x 576 = 2,304 floats, or 9,216 bytes.
+
+Initialize each decoder with `Mp3FrameDecoder::new(AudioDecoderOptions::DEFAULT)`.
+Replace the decode call above with
+`decoder.decode_with_scratch(&packet, pcm, scratch)?`, where `scratch` is a mutable
+slice of at least that many `f32` values. Its contents can change between calls.
+Only one decoder can borrow a given workspace at a time.
+
+On the FM-1, each decoder now occupies 14,888 bytes. Two decoders sharing a dedicated
+workspace save 9 KiB in total. If the player already has two 4,608-sample planes for FLAC,
+the first 1,152 slots of each can hold MP3 output and the remaining 3,456 slots of the
+left plane can supply scratch. This saves 18 KiB across both decks. Consume or copy the
+PCM before lending those planes to another decoder.
 
 ## Adapting a codec
 

@@ -49,6 +49,8 @@ mod layer2;
 #[cfg(feature = "mp3")]
 mod layer3;
 
+#[cfg(feature = "mp3")]
+pub use decoder::Mp3FrameDecoder;
 #[cfg(all(feature = "alloc", any(feature = "mp1", feature = "mp2", feature = "mp3")))]
 pub use decoder::MpaDecoder;
 #[cfg(any(feature = "mp1", feature = "mp2", feature = "mp3"))]

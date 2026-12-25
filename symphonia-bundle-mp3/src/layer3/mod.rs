@@ -128,7 +128,7 @@ struct FrameData {
     /// bits. Bands that share scale factors for both granules are indicated by a true. Otherwise,
     /// each granule must store its own set of scale factors.
     ///
-    /// Mapping of array indicies to bands [0..6, 6..11, 11..16, 16..21].
+    /// Mapping of array indices to bands [0..6, 6..11, 11..16, 16..21].
     scfsi: [[bool; 4]; 2],
     /// The granules.
     granules: [Granule; 2],
@@ -261,17 +261,25 @@ impl fmt::Debug for GranuleChannel {
     }
 }
 
+// MPEG-1 carries two granules, each with up to two channels of 576 spectral lines.
+// MPEG-2 and 2.5 use only the first granule.
+pub const SCRATCH_LEN: usize = 2 * 2 * 576;
+
+/// Only the reservoir and the two filter histories survive a packet boundary.
 pub struct Layer3 {
-    pub samples: [[[f32; 576]; 2]; 2],
-    pub overlap: [[[f32; 18]; 32]; 2],
-    pub synthesis: [synthesis::SynthesisState; 2],
-    pub reservoir: BitReservoir,
+    overlap: [[[f32; 18]; 32]; 2],
+    synthesis: [synthesis::SynthesisState; 2],
+    reservoir: BitReservoir,
+}
+
+struct Frame<'a> {
+    state: &'a mut Layer3,
+    samples: [[&'a mut [f32; 576]; 2]; 2],
 }
 
 impl Layer3 {
     pub const fn new() -> Self {
         Self {
-            samples: [[[0f32; 576]; 2]; 2],
             overlap: [[[0f32; 18]; 32]; 2],
             synthesis: [const { synthesis::SynthesisState::new() }; 2],
             reservoir: BitReservoir::new(),
@@ -283,10 +291,24 @@ impl Layer3 {
             state.reset();
         }
         self.overlap.fill([[0.0; 18]; 32]);
-        self.samples.fill([[0.0; 576]; 2]);
         self.reservoir.clear();
     }
 
+    /// Borrow each channel directly from the caller's flat workspace. The Huffman reader
+    /// zeroes the unused suffix of each spectrum, and reservoir underflow clears skipped
+    /// granules. Neither path reads samples left by a previous packet.
+    pub fn with_scratch<'a>(&'a mut self, scratch: &'a mut [f32; SCRATCH_LEN]) -> impl Layer + 'a {
+        let mut channels = scratch.chunks_exact_mut(576);
+        let samples = core::array::from_fn(|_| {
+            core::array::from_fn(|_| {
+                channels.next().expect("four spectra").try_into().expect("576 spectral lines")
+            })
+        });
+        Frame { state: self, samples }
+    }
+}
+
+impl Frame<'_> {
     /// Reads the main_data portion of a MPEG audio frame from a `BitStream` into `FrameData`.
     fn read_main_data(
         &mut self,
@@ -294,7 +316,7 @@ impl Layer3 {
         underflow_bits: u32,
         frame_data: &mut FrameData,
     ) -> Result<usize> {
-        let main_data = self.reservoir.bytes_ref();
+        let main_data = self.state.reservoir.bytes_ref();
         let mut part2_3_begin = 0;
         let mut part2_3_skipped = 0;
 
@@ -305,7 +327,7 @@ impl Layer3 {
                 // Zero the samples in the granule channel(s) and sum the part2/3 bits that were
                 // skipped.
                 for ch in 0..header.n_channels() {
-                    requantize::zero(&mut self.samples[gr][ch]);
+                    requantize::zero(self.samples[gr][ch]);
                     part2_3_skipped +=
                         u32::from(frame_data.granules[gr].channels[ch].part2_3_length);
                 }
@@ -367,7 +389,7 @@ impl Layer3 {
                     &mut bs,
                     &frame_data.granules[gr].channels[ch],
                     part3_len,
-                    &mut self.samples[gr][ch],
+                    self.samples[gr][ch],
                 );
 
                 // Huffman decoding errors are returned as an IO error by the bit reader. IO errors
@@ -389,7 +411,7 @@ impl Layer3 {
     }
 }
 
-impl Layer for Layer3 {
+impl Layer for Frame<'_> {
     fn decode(
         &mut self,
         reader: &mut BufReader<'_>,
@@ -414,25 +436,27 @@ impl Layer for Layer3 {
                 // A failure in reading this packet will cause a discontinuity in the codec
                 // bitstream. Therefore, clear the bit reservoir since it will not be valid for the
                 // next packet.
-                self.reservoir.clear();
+                self.state.reservoir.clear();
                 return Err(e);
             }
         };
 
         // Buffer main data into the bit reservoir.
-        let underflow =
-            self.reservoir.fill(&buf[side_info_len..], frame_data.main_data_begin as usize)?;
+        let underflow = self
+            .state
+            .reservoir
+            .fill(&buf[side_info_len..], frame_data.main_data_begin as usize)?;
 
         // Read the main data (scale factors and spectral samples).
         match self.read_main_data(header, 8 * underflow, &mut frame_data) {
             Ok(len) => {
                 // Consume the bytes of main data read from the reservoir.
-                self.reservoir.consume(len);
+                self.state.reservoir.consume(len);
             }
             Err(e) => {
                 // The bit reservoir was likely filled with invalid data. Clear it for the next
                 // packet.
-                self.reservoir.clear();
+                self.state.reservoir.clear();
                 return Err(e);
             }
         }
@@ -441,45 +465,42 @@ impl Layer for Layer3 {
             let granule = &mut frame_data.granules[gr];
 
             // Requantize all non-zero (big_values and count1 partition) spectral samples.
-            requantize::requantize(header, &granule.channels[0], &mut self.samples[gr][0]);
+            requantize::requantize(header, &granule.channels[0], self.samples[gr][0]);
 
             // If there is a second channel...
             if header.channel_mode != ChannelMode::Mono {
                 // Requantize all non-zero spectral samples in the second channel.
-                requantize::requantize(header, &granule.channels[1], &mut self.samples[gr][1]);
+                requantize::requantize(header, &granule.channels[1], self.samples[gr][1]);
 
                 // Apply joint stereo processing if it is used.
-                stereo::stereo(header, granule, &mut self.samples[gr])?;
+                stereo::stereo(header, granule, &mut self.samples[gr]);
             }
 
             for (ch, plane) in out.iter_mut().enumerate() {
                 // Reorder the spectral samples in short blocks into sub-band order.
-                hybrid_synthesis::reorder(
-                    header,
-                    &mut granule.channels[ch],
-                    &mut self.samples[gr][ch],
-                );
+                let samples = &mut *self.samples[gr][ch];
+                hybrid_synthesis::reorder(header, &mut granule.channels[ch], samples);
 
                 // Apply the anti-aliasing filter to all block types other than short.
-                hybrid_synthesis::antialias(&mut granule.channels[ch], &mut self.samples[gr][ch]);
+                hybrid_synthesis::antialias(&mut granule.channels[ch], samples);
 
                 // Perform hybrid-synthesis (IMDCT and windowing). After this step, rzero is invalid
                 // due to the overlap-add operation.
                 hybrid_synthesis::hybrid_synthesis(
                     &granule.channels[ch],
-                    &mut self.overlap[ch],
-                    &mut self.samples[gr][ch],
+                    &mut self.state.overlap[ch],
+                    samples,
                 );
 
                 // Invert every second sample in every second sub-band to negate the frequency
                 // inversion of the polyphase filterbank.
-                hybrid_synthesis::frequency_inversion(&mut self.samples[gr][ch]);
+                hybrid_synthesis::frequency_inversion(samples);
 
                 // Perform polyphase synthesis and generate PCM samples.
                 synthesis::synthesis(
-                    &mut self.synthesis[ch],
+                    &mut self.state.synthesis[ch],
                     18,
-                    &self.samples[gr][ch],
+                    samples,
                     &mut plane[(gr * 576)..((gr + 1) * 576)],
                 );
             }
